@@ -177,3 +177,73 @@ def compose_wavelet_identity_lock(
         out = relit_pos * (y_locked / y_relit)[..., None]
 
     return np.maximum(out, 0.0).astype(np.float32)
+
+
+def compose_forward_wavelet_lock(
+    src_lin: np.ndarray,
+    relit_lin: np.ndarray,
+    *,
+    albedo_grad: np.ndarray,
+    shading_grad: np.ndarray,
+    new_specular_mask: np.ndarray,
+    new_shadow_edge_mask: np.ndarray,
+    levels: int = 4,
+    detail_lock_strength: float = 0.95,
+    organic_skin_mask: np.ndarray | None = None,
+    skin_detail_exponent: float = 0.875,
+    skin_detail_floor: float = 0.82,
+    eps: float = 1e-4,
+) -> np.ndarray:
+    """Forward-mode fine-band wavelet lock (bands 0-1 only).
+
+    Coarse bands (>= 2 and low-frequency residual) stay 100% from `relit_lin` so
+    source illumination patterns never override new forward-rendered light transport.
+    Fine detail locking is gated by `albedo_grad / (albedo_grad + shading_grad)`
+    and `(1 - new_specular_mask) * (1 - new_shadow_edge_mask)`.
+    """
+    src_pos = np.maximum(np.asarray(src_lin, dtype=np.float32), eps)
+    relit_pos = np.maximum(np.asarray(relit_lin, dtype=np.float32), eps)
+    y_src = np.maximum(luminance(src_pos), eps)
+    y_relit = np.maximum(luminance(relit_pos), eps)
+    log_y_src = np.log(y_src).astype(np.float32)
+    log_y_relit = np.log(y_relit).astype(np.float32)
+
+    eff_levels = max(2, int(levels))
+    src_bands, _ = atrous_decompose(log_y_src, levels=eff_levels)
+    rel_bands, rel_low = atrous_decompose(log_y_relit, levels=eff_levels)
+
+    alpha = float(np.clip(detail_lock_strength, 0.0, 1.0))
+    g_a = np.maximum(np.asarray(albedo_grad, dtype=np.float32), 0.0)
+    g_s = np.maximum(np.asarray(shading_grad, dtype=np.float32), 0.0)
+    grad_gate = np.clip(g_a / np.maximum(g_a + g_s, 1e-3), 0.0, 1.0).astype(np.float32)
+    spec_keep = np.clip(1.0 - np.asarray(new_specular_mask, dtype=np.float32), 0.0, 1.0)
+    shad_keep = np.clip(1.0 - np.asarray(new_shadow_edge_mask, dtype=np.float32), 0.0, 1.0)
+    lum_gate = np.clip((np.minimum(y_src, y_relit) - 0.005) / 0.03, 0.25, 1.0).astype(np.float32)
+    fine_gate = (alpha * grad_gate * spec_keep * shad_keep * lum_gate).astype(np.float32)
+
+    skin_w = (
+        np.clip(np.asarray(organic_skin_mask, dtype=np.float32), 0.0, 1.0)
+        if organic_skin_mask is not None
+        else None
+    )
+    if skin_w is not None:
+        raw_ratio = np.minimum(1.0, y_src / np.maximum(y_relit, eps))
+        d_scale = np.maximum(np.power(raw_ratio, float(skin_detail_exponent)), float(skin_detail_floor))
+        detail_scale = ((1.0 - skin_w) * 1.0 + skin_w * d_scale).astype(np.float32)
+    else:
+        detail_scale = None
+
+    blended_bands: list[np.ndarray] = []
+    for idx in range(eff_levels):
+        if idx < 2:
+            w_eff = fine_gate * (1.0 if idx == 0 else 0.70)
+            band = w_eff * src_bands[idx] + (1.0 - w_eff) * rel_bands[idx]
+            if detail_scale is not None:
+                band = band * detail_scale
+            blended_bands.append(np.clip(band, -1.6, 1.6).astype(np.float32))
+        else:
+            blended_bands.append(np.clip(rel_bands[idx], -2.0, 2.0).astype(np.float32))
+
+    log_y_locked = atrous_reconstruct(blended_bands, rel_low)
+    y_locked = np.maximum(np.exp(np.clip(log_y_locked, -12.0, 6.0)), eps).astype(np.float32)
+    return np.maximum(relit_pos * (y_locked / y_relit)[..., None], 0.0).astype(np.float32)

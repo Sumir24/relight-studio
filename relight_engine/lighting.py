@@ -19,7 +19,13 @@ def _normalize(v: np.ndarray) -> np.ndarray:
     return v / np.maximum(np.linalg.norm(v, axis=-1, keepdims=True), 1e-8)
 
 
-def _area_samples(light: Light, target_point: np.ndarray | None = None) -> list[np.ndarray]:
+def _area_samples(
+    light: Light,
+    target_point: np.ndarray | None = None,
+    *,
+    min_samples: int = 0,
+    jitter: bool = False,
+) -> list[np.ndarray]:
     center = np.asarray(light.position, np.float32)
     if light.direction is not None:
         toward_scene = np.asarray(light.direction, np.float32)
@@ -39,18 +45,37 @@ def _area_samples(light: Light, target_point: np.ndarray | None = None) -> list[
     up_axis = np.cross(toward_scene, right)
     up_axis /= max(float(np.linalg.norm(up_axis)), 1e-8)
 
-    if light.samples <= 1:
+    eff_samples = max(int(light.samples), int(min_samples)) if int(min_samples) > 0 else int(light.samples)
+    if eff_samples <= 1:
         return [center]
 
-    n = int(math.ceil(math.sqrt(light.samples)))
-    # Centered, symmetric stratified bin centers in (-0.5, +0.5) so multi-sample grids are unbiased.
-    offsets = (np.arange(n, dtype=np.float32) + 0.5) / float(n) - 0.5
+    n = int(math.ceil(math.sqrt(eff_samples)))
+    if not jitter:
+        # Centered, symmetric stratified bin centers in (-0.5, +0.5) so multi-sample grids are unbiased.
+        offsets = (np.arange(n, dtype=np.float32) + 0.5) / float(n) - 0.5
+        result = []
+        for iy in range(n):
+            for ix in range(n):
+                if len(result) >= eff_samples:
+                    break
+                result.append(center + right * offsets[ix] * light.area_size[0] + up_axis * offsets[iy] * light.area_size[1])
+        return result
+
+    # Low-discrepancy stratified jitter within each cell using Kronecker R2 sequence.
     result = []
+    idx = 0
+    phi_inv1 = 0.7548776662
+    phi_inv2 = 0.5698402910
     for iy in range(n):
         for ix in range(n):
-            if len(result) >= light.samples:
+            if len(result) >= eff_samples:
                 break
-            result.append(center + right * offsets[ix] * light.area_size[0] + up_axis * offsets[iy] * light.area_size[1])
+            idx += 1
+            jx = 0.12 + 0.76 * ((idx * phi_inv1) % 1.0)
+            jy = 0.12 + 0.76 * ((idx * phi_inv2) % 1.0)
+            ox = (float(ix) + jx) / float(n) - 0.5
+            oy = (float(iy) + jy) / float(n) - 0.5
+            result.append(center + right * np.float32(ox) * light.area_size[0] + up_axis * np.float32(oy) * light.area_size[1])
     return result
 
 def resolve_effective_materials(scene: SceneBuffers) -> dict[str, np.ndarray | None]:
@@ -160,8 +185,10 @@ def _build_tangent_frame(
 
 def _ggx_specular(normals: np.ndarray, view: np.ndarray, light_dir: np.ndarray,
                   roughness: np.ndarray, metalness: np.ndarray,
-                  specular_level: np.ndarray, specular_color: np.ndarray) -> np.ndarray:
-    """GGX microfacet response with scalar dielectric F0 and RGB conductor F0."""
+                  specular_level: np.ndarray, specular_color: np.ndarray,
+                  *,
+                  kulla_conty: bool = False) -> np.ndarray:
+    """GGX microfacet response with scalar dielectric F0, RGB conductor F0, and optional Kulla-Conty multiscatter."""
     ndotl = np.clip(np.sum(normals * light_dir, axis=-1), 0, 1)
     ndotv = np.clip(np.sum(normals * view, axis=-1), 1e-4, 1)
     half_vec = _normalize(light_dir + view)
@@ -183,7 +210,142 @@ def _ggx_specular(normals: np.ndarray, view: np.ndarray, light_dir: np.ndarray,
     f0 = dielectric_f0 * (1.0 - metal) + conductor_f0 * metal
     fresnel = f0 + (1.0 - f0) * (1.0 - vdoth[..., None]) ** 5
     scalar = (D * G * ndotl) / np.maximum(4.0 * ndotv * ndotl, 1e-5)
-    return (scalar[..., None] * fresnel).astype(np.float32)
+    spec = (scalar[..., None] * fresnel).astype(np.float32)
+    if kulla_conty:
+        spec = spec + _kulla_conty_compensation(ndotl, ndotv, r_eff, f0)
+    return spec.astype(np.float32)
+
+
+_KC_LUT_CACHE: tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray] | None = None
+
+
+def _get_kulla_conty_luts() -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
+    """Lazily compute directional GGX albedo LUT `E(mu, r)` and hemispherical mean `E_avg(r)` matching `_ggx_specular`."""
+    global _KC_LUT_CACHE
+    if _KC_LUT_CACHE is not None:
+        return _KC_LUT_CACHE
+
+    mu_grid = np.linspace(0.02, 1.0, 17, dtype=np.float64)
+    r_grid = np.linspace(0.045, 1.0, 17, dtype=np.float64)
+    n_theta = 24
+    n_phi = 24
+    theta = np.linspace(1e-3, 0.5 * np.pi - 1e-3, n_theta, dtype=np.float64)
+    phi = np.linspace(0.0, np.pi, n_phi, dtype=np.float64)
+    sin_t = np.sin(theta)[:, None]
+    cos_t = np.cos(theta)[:, None]
+    cos_p = np.cos(phi)[None, :]
+    sin_p = np.sin(phi)[None, :]
+    lx = sin_t * cos_p
+    ly = sin_t * sin_p
+    lz = cos_t * np.ones_like(cos_p)
+
+    e_lut = np.zeros((len(r_grid), len(mu_grid)), dtype=np.float32)
+    e_avg = np.zeros(len(r_grid), dtype=np.float32)
+
+    for ir, r in enumerate(r_grid):
+        alpha = r * r
+        alpha2 = alpha * alpha
+        k = (r + 1.0) ** 2 / 8.0
+        for im, mu in enumerate(mu_grid):
+            vx = math.sqrt(max(1.0 - mu * mu, 0.0))
+            vz = mu
+            gv = mu / (mu * (1.0 - k) + k)
+            hx = lx + vx
+            hy = ly
+            hz = lz + vz
+            hlen = np.sqrt(hx * hx + hy * hy + hz * hz)
+            ndoth = np.clip(hz / np.maximum(hlen, 1e-8), 0.0, 1.0)
+            ndotl = cos_t
+            denom = np.maximum(np.pi * (ndoth * ndoth * (alpha2 - 1.0) + 1.0) ** 2, 1e-8)
+            d_term = alpha2 / denom
+            gl = ndotl / (ndotl * (1.0 - k) + k)
+            # Symmetric over y >= 0 hemisphere -> 2x integral over phi in [0, pi].
+            integrand = (d_term * gv * gl) / np.maximum(4.0 * mu * ndotl, 1e-6) * ndotl * sin_t
+            phi_int = 2.0 * np.trapezoid(integrand, phi, axis=1)
+            e_val = float(np.trapezoid(phi_int, theta))
+            e_lut[ir, im] = np.float32(np.clip(e_val, 0.02, 0.999))
+        e_avg[ir] = np.float32(np.clip(2.0 * np.trapezoid(mu_grid * e_lut[ir].astype(np.float64), mu_grid), 0.02, 0.999))
+
+    _KC_LUT_CACHE = (mu_grid.astype(np.float32), r_grid.astype(np.float32), e_lut, e_avg)
+    return _KC_LUT_CACHE
+
+
+def _sample_kc_e(mu: np.ndarray, r: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+    mu_grid, r_grid, e_lut, e_avg = _get_kulla_conty_luts()
+    rmax = float(r_grid[-1])
+    rmin = float(r_grid[0])
+    mumin = float(mu_grid[0])
+    mumax = float(mu_grid[-1])
+    rf = np.clip((r - rmin) / max(rmax - rmin, 1e-6), 0.0, 1.0) * float(len(r_grid) - 1)
+    mf = np.clip((mu - mumin) / max(mumax - mumin, 1e-6), 0.0, 1.0) * float(len(mu_grid) - 1)
+    ri0 = np.floor(rf).astype(np.int32)
+    mi0 = np.floor(mf).astype(np.int32)
+    ri1 = np.minimum(ri0 + 1, len(r_grid) - 1)
+    mi1 = np.minimum(mi0 + 1, len(mu_grid) - 1)
+    wr = (rf - ri0).astype(np.float32)
+    wm = (mf - mi0).astype(np.float32)
+    e_val = (
+        (1.0 - wr) * (1.0 - wm) * e_lut[ri0, mi0]
+        + (1.0 - wr) * wm * e_lut[ri0, mi1]
+        + wr * (1.0 - wm) * e_lut[ri1, mi0]
+        + wr * wm * e_lut[ri1, mi1]
+    )
+    e_mean = (1.0 - wr) * e_avg[ri0] + wr * e_avg[ri1]
+    return e_val.astype(np.float32), e_mean.astype(np.float32)
+
+
+def _kulla_conty_compensation(
+    ndotl: np.ndarray,
+    ndotv: np.ndarray,
+    roughness: np.ndarray,
+    f0: np.ndarray,
+) -> np.ndarray:
+    """Compute Kulla-Conty (2017) multiscatter GGX compensation term scaled by `ndotl`."""
+    e_l, e_avg = _sample_kc_e(ndotl, roughness)
+    e_v, _ = _sample_kc_e(ndotv, roughness)
+    denom = np.maximum(np.pi * (1.0 - e_avg), 1e-4)
+    f_ms = ((1.0 - e_v) * (1.0 - e_l)) / denom
+    f_avg = f0 + (1.0 - f0) / 21.0
+    f_add = (f_avg * f_avg * e_avg[..., None]) / np.maximum(1.0 - f_avg * (1.0 - e_avg[..., None]), 1e-4)
+    return (np.maximum(f_ms * ndotl, 0.0)[..., None] * f_add).astype(np.float32)
+
+
+def _specular_aa_roughness(
+    roughness: np.ndarray,
+    normals: np.ndarray,
+    *,
+    variance: float = 0.25,
+    threshold: float = 0.18,
+) -> np.ndarray:
+    """Increase effective roughness smoothly from screen-space normal variance (Tokuyoshi/Kaplanyan)."""
+    h, w, _ = normals.shape
+    dndx = np.zeros_like(normals, dtype=np.float32)
+    dndy = np.zeros_like(normals, dtype=np.float32)
+    if w > 1:
+        dndx[:, :-1, :] = normals[:, 1:, :] - normals[:, :-1, :]
+    if h > 1:
+        dndy[:-1, :, :] = normals[1:, :, :] - normals[:-1, :, :]
+    sigma2 = 0.5 * (np.sum(dndx * dndx, axis=-1) + np.sum(dndy * dndy, axis=-1))
+    kappa = np.minimum(2.0 * float(variance) * sigma2, float(threshold))
+    r2 = np.clip(roughness * roughness + kappa, 0.045 * 0.045, 1.0)
+    return np.sqrt(r2).astype(np.float32)
+
+
+def _burley_diffuse_factor(
+    normals: np.ndarray,
+    view: np.ndarray,
+    light_dir: np.ndarray,
+    roughness: np.ndarray,
+) -> np.ndarray:
+    """Disney/Burley (2012) roughness-coupled retro-reflection diffuse modifier."""
+    ndotl = np.clip(np.sum(normals * light_dir, axis=-1), 0.0, 1.0)
+    ndotv = np.clip(np.sum(normals * view, axis=-1), 0.0, 1.0)
+    half_vec = _normalize(light_dir + view)
+    ldoth = np.clip(np.sum(light_dir * half_vec, axis=-1), 0.0, 1.0)
+    fd90 = 0.5 + 2.0 * roughness * (ldoth * ldoth)
+    fl = 1.0 + (fd90 - 1.0) * np.power(1.0 - ndotl, 5.0)
+    fv = 1.0 + (fd90 - 1.0) * np.power(1.0 - ndotv, 5.0)
+    return np.clip(fl * fv, 0.5, 2.5).astype(np.float32)
 
 def _effective_specular_roughness(
     roughness: np.ndarray,
@@ -255,22 +417,33 @@ def _evaluate_specular_lobe(
     anisotropy: np.ndarray | None = None,
     tangent: np.ndarray | None = None,
     bitangent: np.ndarray | None = None,
+    kulla_conty: bool = False,
 ) -> np.ndarray:
-    """Modular surface specular evaluator supporting isotropic/anisotropic GGX, metallic sheen, and clearcoat."""
+    """Modular surface specular evaluator supporting isotropic/anisotropic GGX, Kulla-Conty multiscatter, metallic sheen, and clearcoat."""
     if anisotropy is not None and tangent is not None and bitangent is not None and np.any(anisotropy > 1e-4):
         spec = _ggx_anisotropic_specular(
             normals, view, light_dir, roughness, metalness, specular_level, specular_color,
             anisotropy, tangent, bitangent,
         )
+        if kulla_conty:
+            ndotl = np.clip(np.sum(normals * light_dir, axis=-1), 0.0, 1.0)
+            ndotv = np.clip(np.sum(normals * view, axis=-1), 1e-4, 1.0)
+            dielectric_f0 = np.clip(specular_level, 0.0, 1.0)[..., None]
+            conductor_f0 = np.clip(specular_color, 0.0, 1.0)
+            metal = np.clip(metalness, 0.0, 1.0)[..., None]
+            f0 = dielectric_f0 * (1.0 - metal) + conductor_f0 * metal
+            spec = spec + _kulla_conty_compensation(ndotl, ndotv, np.maximum(roughness, 0.045), f0)
     else:
         spec = _ggx_specular(
-            normals, view, light_dir, roughness, metalness, specular_level, specular_color
+            normals, view, light_dir, roughness, metalness, specular_level, specular_color,
+            kulla_conty=kulla_conty,
         )
     if np.any(metalness > 1e-4):
         # Conductors exhibit a broader grazing sheen lobe in addition to the core GGX highlight.
         r_sheen = np.clip(roughness + 0.22, 0.08, 0.90).astype(np.float32)
         sheen = _ggx_specular(
-            normals, view, light_dir, r_sheen, metalness, specular_level, specular_color
+            normals, view, light_dir, r_sheen, metalness, specular_level, specular_color,
+            kulla_conty=kulla_conty,
         )
         m_w = np.clip(metalness, 0.0, 1.0)[..., None]
         spec = spec * (1.0 - 0.25 * m_w) + (0.45 * m_w) * sheen
@@ -284,7 +457,8 @@ def _evaluate_specular_lobe(
         # Attenuate underlying base specular layer by clearcoat Fresnel reflection before adding top coat.
         coat_trans = 1.0 - clearcoat[..., None] * np.clip((coat_fresnel[..., None] - 0.04) * 2.5, 0.0, 0.75)
         coat_spec = _ggx_specular(
-            normals, view, light_dir, clearcoat_roughness, zeros, f04, specular_color
+            normals, view, light_dir, clearcoat_roughness, zeros, f04, specular_color,
+            kulla_conty=kulla_conty,
         )
         spec = spec * coat_trans + clearcoat[..., None] * coat_spec
     return spec.astype(np.float32)
@@ -528,8 +702,37 @@ def evaluate_environment_lighting(
     return env_diffuse, env_specular
 
 
+def _relative_point_attenuation(
+    dist: np.ndarray,
+    scene: SceneBuffers,
+    points: np.ndarray,
+    eff_strength: float,
+    *,
+    fixed_subject_falloff: bool,
+    r_subject: float | None = None,
+) -> np.ndarray:
+    """Compute distance attenuation for point/spot/area lights."""
+    if scene.depth_kind == 'metric':
+        return (eff_strength / np.maximum(dist * dist, 0.04)).astype(np.float32)
+    if fixed_subject_falloff:
+        if r_subject is None:
+            from .geometry import estimate_subject_bounding_sphere
+            _, r_subject, _, _ = estimate_subject_bounding_sphere(scene, points=points)
+        rel_scale = max(float(r_subject), 0.35)
+        soft2 = (0.25 * rel_scale) ** 2
+        return (eff_strength * (rel_scale * rel_scale) / np.maximum(dist * dist, soft2)).astype(np.float32)
+    valid_d = scene.depth > 0
+    z_ref = max(float(np.median(scene.depth[valid_d])) if np.any(valid_d) else 2.0, 1.0)
+    dist_ref = float(np.median(dist[valid_d])) if np.any(valid_d) else z_ref
+    rel_scale = max(0.45 * z_ref, 0.48 * dist_ref, 1.0)
+    d_scaled = dist / rel_scale
+    return (eff_strength / (1.0 + 0.30 * d_scaled * d_scaled)).astype(np.float32)
+
+
 def _light_contribution(scene: SceneBuffers, camera: CameraModel, points: np.ndarray,
-                        normals: np.ndarray, light: Light, settings: EngineSettings) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+                        normals: np.ndarray, light: Light, settings: EngineSettings,
+                        *, r_subject_cached: float | None = None,
+                        precomputed_vis: np.ndarray | None = None) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
     h, w = scene.depth.shape
     color = np.asarray(light.color, np.float32)[None, None, :]
     (
@@ -589,7 +792,13 @@ def _light_contribution(scene: SceneBuffers, camera: CameraModel, points: np.nda
     else:
         valid = scene.depth > 0
         scene_target = np.mean(points[valid], axis=0).astype(np.float32) if np.any(valid) else None
-        positions = [np.broadcast_to(p, (h, w, 3)) for p in _area_samples(light, target_point=scene_target)]
+        area_samples = _area_samples(
+            light,
+            target_point=scene_target,
+            min_samples=int(getattr(settings, "area_light_min_samples", 0)),
+            jitter=bool(getattr(settings, "area_light_jitter", False)),
+        )
+        positions = [np.broadcast_to(p, (h, w, 3)) for p in area_samples]
         dirs = []
         for pos in positions:
             vec = pos - points
@@ -597,6 +806,14 @@ def _light_contribution(scene: SceneBuffers, camera: CameraModel, points: np.nda
             dirs.append(vec / np.maximum(dist[..., None], 1e-8))
 
     count = len(dirs)
+    use_fixed_falloff = bool(getattr(settings, "fixed_subject_falloff", False))
+    use_burley = bool(getattr(settings, "burley_diffuse", False))
+    use_kulla_conty = bool(getattr(settings, "kulla_conty_multiscatter", False))
+    use_spec_aa = bool(getattr(settings, "specular_aa", False))
+    if use_spec_aa:
+        roughness = _specular_aa_roughness(roughness, normals)
+        if has_coat and clearcoat_roughness is not None:
+            clearcoat_roughness = _specular_aa_roughness(clearcoat_roughness, normals)
     for d, pos in zip(dirs, positions):
         if light.kind == 'directional':
             dist = None
@@ -609,25 +826,25 @@ def _light_contribution(scene: SceneBuffers, camera: CameraModel, points: np.nda
             ndotl_diffuse = np.clip((raw_ndotl + w_fac) / (1.0 + w_fac), 0, 1)
         else:
             ndotl_diffuse = ndotl
+        if use_burley:
+            burley_f = _burley_diffuse_factor(normals, view, d, roughness)
+            ndotl_diffuse = (ndotl_diffuse * burley_f).astype(np.float32)
         if light.kind == 'directional':
             attenuation = np.full((h, w), eff_strength, np.float32)
-        elif scene.depth_kind == 'metric':
-            attenuation = eff_strength / np.maximum(dist * dist, 0.04)
         else:
-            # Normalize distance by both median scene depth and light standoff distance so
-            # close studio lights keep natural local falloff while distant sky/sun-scale
-            # landscape lights illuminate valley and peaks evenly without starving the horizon.
-            valid_d = scene.depth > 0
-            z_ref = max(float(np.median(scene.depth[valid_d])) if np.any(valid_d) else 2.0, 1.0)
-            dist_ref = float(np.median(dist[valid_d])) if np.any(valid_d) else z_ref
-            rel_scale = max(0.45 * z_ref, 0.48 * dist_ref, 1.0)
-            d_scaled = dist / rel_scale
-            attenuation = eff_strength / (1.0 + 0.30 * d_scaled * d_scaled)
+            assert dist is not None
+            attenuation = _relative_point_attenuation(
+                dist, scene, points, eff_strength,
+                fixed_subject_falloff=use_fixed_falloff,
+                r_subject=r_subject_cached,
+            )
         if spot_dir is not None:
             cos_theta = np.sum((-d) * spot_dir[None, None, :], axis=-1)
             t_cone = np.clip((cos_theta - spot_cos_out) / max(spot_cos_in - spot_cos_out, 1e-5), 0.0, 1.0)
             attenuation = attenuation * (t_cone * t_cone * (3.0 - 2.0 * t_cone)).astype(np.float32)
-        if light.casts_shadows:
+        if precomputed_vis is not None:
+            visibility = np.broadcast_to(np.asarray(precomputed_vis, dtype=np.float32), (h, w))
+        elif light.casts_shadows:
             if getattr(settings, "shadow_half_res", False) and max(h, w) > 512:
                 scale_s = 448.0 / float(max(h, w))
                 hs = max(32, int(round(h * scale_s)))
@@ -674,7 +891,7 @@ def _light_contribution(scene: SceneBuffers, camera: CameraModel, points: np.nda
         else:
             visibility = np.ones((h, w), np.float32)
         if has_sss:
-            # Energy-conserving per-channel RGB wrapped diffuse for realistic skin terminator scatter.
+            # Normalized per-channel RGB wrapped diffuse for skin terminator scatter.
             w_r = float(light.wrap) + 0.24 * subsurface
             w_g = float(light.wrap) + 0.09 * subsurface
             w_b = float(light.wrap) + 0.02 * subsurface
@@ -682,6 +899,8 @@ def _light_contribution(scene: SceneBuffers, camera: CameraModel, points: np.nda
             ndotl_g = np.clip((raw_ndotl + w_g) / (1.0 + w_g), 0.0, 1.0)
             ndotl_b = np.clip((raw_ndotl + w_b) / (1.0 + w_b), 0.0, 1.0)
             ndotl_rgb = np.stack([ndotl_r, ndotl_g, ndotl_b], axis=-1).astype(np.float32)
+            if use_burley:
+                ndotl_rgb = (ndotl_rgb * _burley_diffuse_factor(normals, view, d, roughness)[..., None]).astype(np.float32)
             diffuse += ndotl_rgb * ((attenuation * visibility / count)[..., None] * color) * diffuse_energy
         else:
             direct = (ndotl_diffuse * attenuation * visibility / count).astype(np.float32)
@@ -691,10 +910,25 @@ def _light_contribution(scene: SceneBuffers, camera: CameraModel, points: np.nda
             normals, view, d, r_spec, metalness, spec_level, specular_color,
             clearcoat=clearcoat, clearcoat_roughness=clearcoat_roughness, has_coat=has_coat,
             anisotropy=anisotropy, tangent=tangent, bitangent=bitangent,
+            kulla_conty=use_kulla_conty,
         )
         specular += spec * (attenuation * visibility / count)[..., None] * color
         visibility_sum += visibility / count
     return diffuse, specular, visibility_sum
+
+
+def _infer_fx_from_points(points: np.ndarray, depth: np.ndarray) -> float:
+    """Recover focal length f_x from backprojected points when CameraModel is not supplied."""
+    valid = (depth > 0) & np.isfinite(depth)
+    dx_w = points[:, 1:, 0] - points[:, :-1, 0]
+    z_m = 0.5 * (depth[:, 1:] + depth[:, :-1])
+    mask = valid[:, 1:] & valid[:, :-1] & (dx_w > 1e-6)
+    if np.any(mask):
+        vals = z_m[mask] / dx_w[mask]
+        fx = float(np.median(vals[np.isfinite(vals)]))
+        if fx > 1.0:
+            return fx
+    return float(max(depth.shape))
 
 
 def compute_indirect_bounce(
@@ -703,6 +937,7 @@ def compute_indirect_bounce(
     normals: np.ndarray,
     direct_diffuse: np.ndarray,
     settings: EngineSettings,
+    camera: CameraModel | None = None,
 ) -> np.ndarray:
     """Multi-scale 3D global VPL surfel radiosity + local ring inter-surface bounce (SSGI).
 
@@ -742,6 +977,58 @@ def compute_indirect_bounce(
     log_d = np.log(np.maximum(scene.depth, 1e-4)).astype(np.float32)
     z_med = max(float(np.median(scene.depth[valid])) if np.any(valid) else 1.0, 1e-3)
     world_scale = max(0.55 * z_med, 0.65)
+
+    if bool(getattr(settings, "physical_bounce", False)):
+        if not np.any(valid_emit):
+            return np.zeros_like(radiance, dtype=np.float32)
+        fx_val = float(camera.fx) if camera is not None else _infer_fx_from_points(points, scene.depth)
+        fx_val = max(fx_val, 1.0)
+        eh = max(4, min(16, h))
+        ew = max(4, min(16, w))
+        dx_cell = float(w) / float(ew)
+        dy_cell = float(h) / float(eh)
+        emit_rad = cv2.resize(radiance, (ew, eh), interpolation=cv2.INTER_AREA).reshape(-1, 3)
+        emit_pts = cv2.resize(points, (ew, eh), interpolation=cv2.INTER_AREA).reshape(-1, 3)
+        emit_nrm = _normalize(cv2.resize(normals, (ew, eh), interpolation=cv2.INTER_AREA)).reshape(-1, 3)
+        emit_val = (cv2.resize(valid_emit.astype(np.float32), (ew, eh), interpolation=cv2.INTER_AREA).ravel() > 0.25)
+        if not np.any(emit_val):
+            return np.zeros_like(radiance, dtype=np.float32)
+        e_rad = emit_rad[emit_val]
+        e_pts = emit_pts[emit_val]
+        e_nrm = emit_nrm[emit_val]
+        e_area = (
+            ((np.maximum(e_pts[:, 2], 0.05) / fx_val) ** 2)
+            * (dx_cell * dy_cell)
+            / np.maximum(-e_nrm[:, 2], 0.25)
+        ).astype(np.float32)
+
+        scale_r = min(1.0, 128.0 / float(max(h, w)))
+        rh = max(4, int(round(h * scale_r)))
+        rw = max(4, int(round(w * scale_r)))
+        r_pts = cv2.resize(points, (rw, rh), interpolation=cv2.INTER_AREA).reshape(-1, 3)
+        r_nrm = _normalize(cv2.resize(normals, (rw, rh), interpolation=cv2.INTER_AREA)).reshape(-1, 3)
+        r_val = (cv2.resize(valid.astype(np.float32), (rw, rh), interpolation=cv2.INTER_AREA).ravel() > 0.25)
+
+        delta = e_pts[None, :, :] - r_pts[:, None, :]
+        dist2 = np.sum(delta * delta, axis=-1)
+        dist = np.sqrt(np.maximum(dist2, 1e-6))
+        d_hat = delta / dist[..., None]
+
+        cos_r = np.maximum(np.sum(r_nrm[:, None, :] * d_hat, axis=-1), 0.0)
+        cos_e = np.maximum(np.sum(e_nrm[None, :, :] * (-d_hat), axis=-1), 0.0)
+        form = (cos_r * cos_e / (np.pi * dist2 + e_area[None, :])) * e_area[None, :]
+        form = np.where((dist2 > 1e-6) & r_val[:, None], form, 0.0).astype(np.float32)
+        if bool(getattr(settings, "bounce_visibility", False)) and np.any(form > 1e-4):
+            from .shadows import compute_coarse_pair_visibility
+            vis_cam = camera if camera is not None else CameraModel(fx_val, fx_val, 0.5 * float(w), 0.5 * float(h))
+            vis_re = compute_coarse_pair_visibility(
+                r_pts, e_pts, scene.depth, vis_cam, active_mask=(form > 1e-4),
+            )
+            form = (form * vis_re).astype(np.float32)
+        g_lo = (form @ e_rad).reshape(rh, rw, 3).astype(np.float32)
+        global_bounce = cv2.resize(g_lo, (w, h), interpolation=cv2.INTER_LINEAR).astype(np.float32)
+        out = global_bounce * non_sky[..., None]
+        return (out * strength).astype(np.float32)
 
     # 1. Global full-scene VPL surfel radiosity gather across downsampled 3D surfels (fast CPU path).
     global_bounce = np.zeros_like(radiance, dtype=np.float32)
@@ -932,6 +1219,8 @@ def _evaluate_virtual_studio_reflection(
     specular_color: np.ndarray,
     clearcoat: np.ndarray,
     clearcoat_roughness: np.ndarray,
+    *,
+    r_subject_cached: float | None = None,
 ) -> np.ndarray:
     """Synthesize view-dependent reflection transport along R = reflect(-V, N) when no HDRI env is bound."""
     h, w = scene.depth.shape
@@ -949,8 +1238,7 @@ def _evaluate_virtual_studio_reflection(
     has_coat = bool(np.any(clearcoat > 1e-4))
     coat_fresnel = (0.04 + 0.96 * np.power(1.0 - ndotv, 5.0)) * clearcoat if has_coat else 0.0
 
-    valid_d = scene.depth > 0
-    z_ref = max(float(np.median(scene.depth[valid_d])) if np.any(valid_d) else 2.0, 1.0)
+    use_fixed_falloff = bool(getattr(settings, "fixed_subject_falloff", False))
     self_occ = np.clip(np.sum(refl * normals, axis=-1) + 0.15, 0.0, 1.0)
     horizon_gate = (0.35 + 0.65 * self_occ)[..., None].astype(np.float32)
     rough_energy = np.clip(1.0 - 0.55 * roughness, 0.15, 1.0)[..., None].astype(np.float32)
@@ -978,13 +1266,11 @@ def _evaluate_virtual_studio_reflection(
             vec = lp[None, None, :] - points
             dist = np.linalg.norm(vec, axis=-1)
             ldir = vec / np.maximum(dist[..., None], 1e-8)
-            if scene.depth_kind == 'metric':
-                atten = eff_str / np.maximum(dist * dist, 0.04)
-            else:
-                dist_ref = float(np.median(dist[valid_d])) if np.any(valid_d) else z_ref
-                rel_scale = max(0.45 * z_ref, 0.48 * dist_ref, 1.0)
-                d_scaled = dist / rel_scale
-                atten = eff_str / (1.0 + 0.30 * d_scaled * d_scaled)
+            atten = _relative_point_attenuation(
+                dist, scene, points, eff_str,
+                fixed_subject_falloff=use_fixed_falloff,
+                r_subject=r_subject_cached,
+            )
             ang_light = np.arctan(eff_radius / np.maximum(dist, 0.25))
 
         cos_r = np.clip(np.sum(refl * ldir, axis=-1), -1.0, 1.0)
@@ -1005,10 +1291,15 @@ def _evaluate_virtual_studio_reflection(
 
 def evaluate_rig(scene: SceneBuffers, camera: CameraModel, points: np.ndarray,
                  normals: np.ndarray, rig: LightingRig, settings: EngineSettings,
-                 *, return_details: bool = False):
+                 *, return_details: bool = False,
+                 precomputed_visibility: dict[str, np.ndarray] | None = None):
     rig.validate()
     h, w = scene.depth.shape
     roughness, metalness, spec_level, specular_color, clearcoat, clearcoat_roughness, _ = _effective_material_maps(scene)
+    if bool(getattr(settings, "specular_aa", False)):
+        roughness = _specular_aa_roughness(roughness, normals)
+        if bool(np.any(clearcoat > 1e-4)):
+            clearcoat_roughness = _specular_aa_roughness(clearcoat_roughness, normals)
     # Without an HDRI environment map, discrete studio lights miss broad grazing solid angles
     # that keep polished/brushed metals readable; keep a bounded diffuse floor when no env map is bound.
     metal_cut = 0.88 if rig.environment is not None else 0.58
@@ -1021,8 +1312,10 @@ def evaluate_rig(scene: SceneBuffers, camera: CameraModel, points: np.ndarray,
     fill_bal = float(np.clip(getattr(settings, "preserve_fill_balance", 0.0), 0.0, 1.0))
     eff_amb_str = rig.ambient_strength
     if fill_bal > 0.0 and rig.lights:
-        # Preserve soft omnidirectional room fill on grazing/crevice surfaces when replacing source light.
-        eff_amb_str = max(rig.ambient_strength, rig.ambient_strength + 0.24 * fill_bal)
+        # Preserve soft omnidirectional room fill on grazing/crevice surfaces when replacing source light,
+        # scaling smoothly down when the user requests a dramatic low-ambient rig (< 0.12).
+        amb_intent = float(np.clip(rig.ambient_strength / 0.12, 0.35, 1.0))
+        eff_amb_str = max(rig.ambient_strength, rig.ambient_strength + 0.24 * fill_bal * amb_intent)
 
     sky_color = np.asarray(rig.ambient_color, np.float32)[None, None, :]
     if rig.ambient_ground_color is not None:
@@ -1040,10 +1333,15 @@ def evaluate_rig(scene: SceneBuffers, camera: CameraModel, points: np.ndarray,
         ambient = sky_color * eff_amb_str
 
     eff_ao = 1.0
+    ao_mode = getattr(settings, "ao_mode", "legacy")
     ssao_s = float(getattr(settings, "ssao_strength", 0.0))
     if ssao_s > 0.0:
-        from .geometry import compute_screen_space_ao
-        ao_map = compute_screen_space_ao(points, normals, scene.depth)
+        if ao_mode == "gtao":
+            from .geometry import compute_gtao
+            ao_map = compute_gtao(points, normals, scene.depth)
+        else:
+            from .geometry import compute_screen_space_ao
+            ao_map = compute_screen_space_ao(points, normals, scene.depth)
         if scene.source_shading is not None:
             # Suppress redundant SSAO darkening inside already-dark baked source crevices (e.g. finger gaps).
             sh_arr = scene.source_shading if scene.source_shading.ndim == 2 else luminance(scene.source_shading)
@@ -1056,6 +1354,7 @@ def evaluate_rig(scene: SceneBuffers, camera: CameraModel, points: np.ndarray,
 
     direct_diffuse = np.zeros((h, w, 3), np.float32)
     specular = np.zeros((h, w, 3), np.float32)
+    spec_ao = 1.0 if ao_mode == "gtao" else eff_ao
     ind_spec_s = float(getattr(settings, "indirect_specular_strength", 0.0))
     if rig.environment is None and ind_spec_s > 0.0 and rig.lights and np.any(metalness > 0.25):
         # Provide gentle room-ambient metallic reflection when no explicit HDRI environment map is bound
@@ -1066,10 +1365,16 @@ def evaluate_rig(scene: SceneBuffers, camera: CameraModel, points: np.ndarray,
             np.broadcast_to(ambient, (h, w, 3))
             * specular_color
             * (amb_metal_w * amb_gloss * min(ind_spec_s, 0.65))[..., None]
-            * eff_ao
+            * spec_ao
         ).astype(np.float32)
+    r_subject_cached = None
+    if bool(getattr(settings, "fixed_subject_falloff", False)) and scene.depth_kind != 'metric' and rig.lights:
+        from .geometry import estimate_subject_bounding_sphere
+        _, r_subject_cached, _, _ = estimate_subject_bounding_sphere(scene, points=points, camera=camera)
+
+    studio_refl = np.zeros((h, w, 3), np.float32)
     if rig.environment is None and getattr(settings, "virtual_studio_reflection", False) and rig.lights:
-        specular += _evaluate_virtual_studio_reflection(
+        studio_refl = _evaluate_virtual_studio_reflection(
             scene,
             points,
             normals,
@@ -1081,7 +1386,9 @@ def evaluate_rig(scene: SceneBuffers, camera: CameraModel, points: np.ndarray,
             specular_color,
             clearcoat,
             clearcoat_roughness,
-        ) * eff_ao
+            r_subject_cached=r_subject_cached,
+        ) * spec_ao
+        specular += studio_refl
     visibility = np.ones((h, w), np.float32)
     vis_weight_sum = np.zeros((h, w), np.float32)
     vis_weighted_acc = np.zeros((h, w), np.float32)
@@ -1089,14 +1396,18 @@ def evaluate_rig(scene: SceneBuffers, camera: CameraModel, points: np.ndarray,
     per_light_vis: dict[str, np.ndarray] = {}
 
     for light in rig.lights:
-        d, s, v = _light_contribution(scene, camera, points, normals, light, settings)
+        lid = light.resolved_id
+        d, s, v = _light_contribution(
+            scene, camera, points, normals, light, settings,
+            r_subject_cached=r_subject_cached,
+            precomputed_vis=(precomputed_visibility.get(lid) if precomputed_visibility is not None else None),
+        )
         direct_diffuse += d
         specular += s
         visibility = np.minimum(visibility, v)
         d_mag = luminance(d) + 1e-4
         vis_weighted_acc += v * d_mag
         vis_weight_sum += d_mag
-        lid = light.resolved_id
         per_light_vis[lid] = v
         per_light_records.append({
             "light_id": lid,
@@ -1116,6 +1427,7 @@ def evaluate_rig(scene: SceneBuffers, camera: CameraModel, points: np.ndarray,
         or float(env.key_strength) > 0.0
         or (env.env_map is not None and float(env.env_map_strength) > 0.0)
     )
+    env_spec_out: np.ndarray | None = None
     if env_active and env is not None:
         anisotropy, anisotropy_angle = _effective_anisotropy_maps(scene)
         view = _normalize(-points)
@@ -1131,13 +1443,17 @@ def evaluate_rig(scene: SceneBuffers, camera: CameraModel, points: np.ndarray,
             * float(env.diffuse_strength),
         )
         diffuse = (ambient_term * (1.0 - env_diff_cov) + direct_diffuse + env_d * eff_ao).astype(np.float32)
+        env_spec_out = env_s
         specular += env_s
     else:
         diffuse = (ambient_term + direct_diffuse).astype(np.float32)
+        if np.any(studio_refl > 0.0):
+            env_spec_out = studio_refl
     if return_details:
         return diffuse, specular, visibility, {
             "per_light_contributions": per_light_records,
             "per_light_visibility": per_light_vis,
             "shadow_visibility_weighted": weighted_vis,
+            "env_specular": env_spec_out,
         }
     return diffuse, specular, visibility

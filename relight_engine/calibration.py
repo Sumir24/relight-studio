@@ -938,7 +938,11 @@ def suggest_material_priors_from_semantics(scene: SceneBuffers) -> MaterialMaps 
     return maps
 
 
-def calibrate_conductor_from_appearance(scene: SceneBuffers) -> tuple[np.ndarray, np.ndarray] | None:
+def calibrate_conductor_from_appearance(
+    scene: SceneBuffers,
+    *,
+    textured_conductor: bool = False,
+) -> tuple[np.ndarray, np.ndarray] | None:
     """Model-agnostic specular-contrast & neutrality calibration for reflective conductors.
 
     Detects high-dynamic-range specular-to-trough contrast with low chroma saturation
@@ -962,10 +966,22 @@ def calibrate_conductor_from_appearance(scene: SceneBuffers) -> tuple[np.ndarray
     trough_score = np.clip((0.26 - loc_min) / 0.16, 0.0, 1.0)
     spec_support = np.clip((gaussian_filter((y > 0.76).astype(np.float32), sigma=1.5, mode="reflect") - 0.10) / 0.25, 0.0, 1.0)
 
-    # Require smooth midtone rolloff and low 1px halftone/stipple grain so 2D illustrations aren't flagged as chrome.
+    # Require smooth midtone rolloff and low 1px halftone/stipple grain so 2D illustrations aren't flagged as chrome,
+    # while allowing curved 3D metallic mosaic sculptures (`n_var` strong + periodic macro contrast).
+    y_tile = gaussian_filter(y, sigma=1.2, mode="reflect")
     midtone_support = np.clip((gaussian_filter(((y > 0.18) & (y < 0.74)).astype(np.float32), sigma=2.5, mode="reflect") - 0.12) / 0.25, 0.0, 1.0)
     hf_grain = gaussian_filter(np.abs(y - gaussian_filter(y, sigma=1.0, mode="reflect")), sigma=3.0, mode="reflect")
+    tile_grain = gaussian_filter(np.abs(y_tile - gaussian_filter(y_tile, sigma=1.6, mode="reflect")), sigma=3.0, mode="reflect")
     smooth_rolloff = np.clip((0.085 - hf_grain) / 0.04, 0.0, 1.0)
+    n_curv_var = None
+    if scene.normals is not None:
+        n_curv = np.asarray(scene.normals, dtype=np.float32)
+        n_curv_var = (
+            (maximum_filter(n_curv[..., 0], size=9) - minimum_filter(n_curv[..., 0], size=9))
+            + (maximum_filter(n_curv[..., 1], size=9) - minimum_filter(n_curv[..., 1], size=9))
+        )
+        mosaic_3d = np.clip((n_curv_var - 0.18) / 0.16, 0.0, 1.0) * np.clip((0.055 - tile_grain) / 0.025, 0.0, 1.0)
+        smooth_rolloff = np.maximum(smooth_rolloff, mosaic_3d * 0.85)
 
     # Sharp specular-contrast cue: strong local dynamic range + neutral chroma + real highlight core.
     contrast_score = np.clip((loc_contrast - 0.50) / 0.30, 0.0, 1.0) * peak_score * trough_score
@@ -977,13 +993,9 @@ def calibrate_conductor_from_appearance(scene: SceneBuffers) -> tuple[np.ndarray
     )
 
     if scene.normals is not None:
-        n = np.asarray(scene.normals, dtype=np.float32)
-        n_var = (
-            (maximum_filter(n[..., 0], size=9) - minimum_filter(n[..., 0], size=9))
-            + (maximum_filter(n[..., 1], size=9) - minimum_filter(n[..., 1], size=9))
-        )
+        assert n_curv_var is not None
         # Flat planes with 2D high-contrast graphics/ink are not curved metallic conductors.
-        curved_surface = np.clip((n_var - 0.03) / 0.08, 0.0, 1.0)
+        curved_surface = np.clip((n_curv_var - 0.03) / 0.08, 0.0, 1.0)
         conductor_score = conductor_score * curved_surface
 
     if scene.depth is not None:
@@ -994,21 +1006,59 @@ def calibrate_conductor_from_appearance(scene: SceneBuffers) -> tuple[np.ndarray
         same_surface = (d > 0) & ((d_max - d_min) < 0.22 * np.maximum(d, 1e-3))
         conductor_score = np.where(same_surface, conductor_score, 0.0)
 
-    # Never override explicit dielectric/organic semantic regions.
+    if textured_conductor:
+        # Carved/textured 3D chrome exhibits thin specular glints and relief depth variation
+        # while maintaining coarse-to-fine grain coherence (`tile_grain / hf_grain > 0.42`).
+        grain_ratio = tile_grain / np.maximum(hf_grain, 1e-4)
+        not_halftone = np.clip((grain_ratio - 0.42) / 0.22, 0.0, 1.0)
+        peak_tex = np.clip((loc_max - 0.65) / 0.20, 0.0, 1.0)
+        trough_tex = np.clip((0.28 - loc_min) / 0.16, 0.0, 1.0)
+        spec_tex = np.clip((gaussian_filter((y > 0.66).astype(np.float32), sigma=2.0, mode="reflect") - 0.04) / 0.18, 0.0, 1.0)
+        mid_tex = np.clip((gaussian_filter(((y > 0.12) & (y < 0.72)).astype(np.float32), sigma=3.0, mode="reflect") - 0.14) / 0.26, 0.0, 1.0)
+        smooth_tex = np.clip((0.075 - hf_grain) / 0.035, 0.0, 1.0)
+        if n_curv_var is not None:
+            curved_tex = np.clip((n_curv_var - 0.16) / 0.18, 0.0, 1.0)
+            relief_3d = np.clip((n_curv_var - 0.28) / 0.22, 0.0, 1.0) * not_halftone
+            smooth_tex = np.maximum(smooth_tex, 0.85 * relief_3d)
+        else:
+            curved_tex = np.ones_like(y)
+        neutral_tex = np.clip((0.20 - loc_sat) / 0.12, 0.0, 1.0)
+        contrast_tex = np.clip((loc_contrast - 0.45) / 0.30, 0.0, 1.0) * peak_tex * trough_tex
+        cs_tex = gaussian_filter(
+            contrast_tex * neutral_tex * spec_tex * mid_tex * smooth_tex * not_halftone,
+            sigma=2.5,
+            mode="reflect",
+        ) * curved_tex
+        if scene.albedo is not None:
+            ay = 0.299 * scene.albedo[..., 0] + 0.587 * scene.albedo[..., 1] + 0.114 * scene.albedo[..., 2]
+            cs_tex = cs_tex * np.clip((0.46 - gaussian_filter(ay.astype(np.float32), 2.0, mode="reflect")) / 0.22, 0.20, 1.0)
+        if scene.depth is not None:
+            d = np.asarray(scene.depth, dtype=np.float32)
+            d9max = maximum_filter(d, size=9)
+            d9min = minimum_filter(np.where(d > 0, d, d9max), size=9)
+            cs_tex = np.where((d > 0) & ((d9max - d9min) < 0.40 * np.maximum(d, 1e-3)), cs_tex, 0.0)
+        conductor_score = np.maximum(conductor_score, np.clip(cs_tex * 1.15, 0.0, 1.0))
+
+    # Never override explicit dielectric/organic semantic regions; for facial/anatomy labels,
+    # exclude organic chromatic skin while allowing achromatic metallic sculptures (`loc_sat < 0.08`).
     if scene.semantic_masks:
         non_metal = np.zeros(scene.shape, dtype=np.float32)
+        chroma_organic = np.clip((loc_sat - 0.05) / 0.08, 0.0, 1.0)
+        non_metal_tokens = (
+            "dial", "marker", "numeral", "text", "label", "screen",
+            "skin", "hand", "arm", "leg", "neck", "ear", "finger",
+            "hair", "fur", "suit", "trousers", "shirt", "tie", "coat", "jacket",
+            "wall", "floor", "sky", "mountain", "grass", "stone", "ground", "snow",
+        )
+        if textured_conductor:
+            non_metal_tokens = non_metal_tokens + ("background", "sweater")
         for raw_label, raw_mask in scene.semantic_masks.items():
             kl = raw_label.lower()
-            if any(
-                t in kl
-                for t in (
-                    "dial", "marker", "numeral", "text", "label", "screen",
-                    "face", "skin", "hand", "arm", "leg", "neck", "ear", "finger",
-                    "hair", "fur", "suit", "trousers", "shirt", "tie", "coat", "jacket",
-                    "wall", "floor", "sky", "mountain", "grass", "stone", "ground", "snow",
-                )
-            ):
-                non_metal = np.maximum(non_metal, np.clip(np.asarray(raw_mask, dtype=np.float32), 0.0, 1.0))
+            m_arr = np.clip(np.asarray(raw_mask, dtype=np.float32), 0.0, 1.0)
+            if any(t in kl for t in non_metal_tokens):
+                non_metal = np.maximum(non_metal, m_arr)
+            elif any(t in kl for t in ("face", "eye")):
+                non_metal = np.maximum(non_metal, m_arr * chroma_organic)
         conductor_score = conductor_score * np.clip(1.0 - non_metal, 0.0, 1.0)
 
     if not np.any(conductor_score > 0.30):
@@ -1033,22 +1083,45 @@ def calibrate_conductor_from_appearance(scene: SceneBuffers) -> tuple[np.ndarray
     return out_m, np.clip(out_r, 0.04, 1.0).astype(np.float32)
 
 
+def _label_matches_tokens(label: str, tokens: tuple[str, ...]) -> bool:
+    """Match whole semantic words/phrases (singular or regular plural) separated by `_`, `-`, or whitespace."""
+    import re
+    norm = re.sub(r"[^a-z0-9]+", "_", label.lower()).strip("_")
+    if not norm:
+        return False
+    words = norm.split("_")
+    token_set = set(tokens)
+    for w in words:
+        if w in token_set:
+            return True
+        if len(w) > 2 and w.endswith("s") and w[:-1] in token_set:
+            return True
+        if len(w) > 3 and w.endswith("es") and w[:-2] in token_set:
+            return True
+    for t in tokens:
+        if "_" in t and re.search(rf"(?:^|_){re.escape(t)}(?:$|_)", norm):
+            return True
+    return False
+
+
 def compute_skin_likelihood_map(
     image: np.ndarray,
     semantic_masks: dict[str, np.ndarray] | None = None,
     depth: np.ndarray | None = None,
     material_maps: object | None = None,
     *,
+    parsing_masks: dict[str, np.ndarray] | None = None,
     min_skin_confidence: float = 0.35,
 ) -> np.ndarray:
     """Estimate a smooth [0, 1] human skin weight map, biased toward zero false positives on metals/non-organic surfaces.
 
     Signal priority:
     1. Explicit semantic skin/body masks (`face`, `skin`, `hand`, `finger`, `palm`, `arm`, `neck`, `ear`, `leg`).
-    2. Chromatic/texture skin prior restricted to `person`/`man`/`woman` masks or elevated foreground
+    2. Optional learned face/skin parsing signal (`parsing_masks` or `skin_parsing`/`face_parsing` masks if supplied).
+    3. Chromatic/texture skin prior restricted to `person`/`man`/`woman` masks or elevated foreground
        regions outside non-skin material masks (`watch`, `ring`, `metal`, `suit`, `wall`, `sky`, etc.).
     Excludes hair, eyebrows, lashes, eyes, teeth, lips, jewelry, watch straps, high-texture wood/sand/leather,
-    monochrome halftone illustrations, and metallic pixels (`metalness >= 0.15`).
+    architecture/botanicals, monochrome halftone illustrations, and metallic pixels (`metalness >= 0.15`).
     """
     from scipy.ndimage import binary_dilation, gaussian_filter, grey_closing
 
@@ -1088,38 +1161,51 @@ def compute_skin_likelihood_map(
     )
 
     explicit_skin = np.zeros((h, w), dtype=np.float32)
+    parsing_skin = np.zeros((h, w), dtype=np.float32)
     person_union = np.zeros((h, w), dtype=np.float32)
     exclude_union = np.zeros((h, w), dtype=np.float32)
+    hair_union = np.zeros((h, w), dtype=np.float32)
     accessory_edge_mask = np.zeros((h, w), dtype=bool)
     hand_accessory_mask = np.zeros((h, w), dtype=bool)
 
     skin_tokens = ("face", "skin", "hand", "finger", "palm", "arm", "neck", "ear", "leg")
+    parsing_tokens = ("face_parsing", "skin_parsing", "parsed_skin", "parsed_face")
     person_tokens = ("man", "woman", "person", "boy", "girl", "human", "hiker")
+    hair_tokens = ("hair", "his_hair", "long_black_hair", "curly_hair")
     exclude_tokens = (
-        "watch", "ring", "jewelry", "bracelet", "necklace", "strap", "band", "clasp", "buckle",
+        "watch", "ring", "jewelry", "bracelet", "necklace", "chain", "strap", "band", "clasp", "buckle",
         "metal", "chrome", "steel", "gold", "silver", "copper", "dial", "black_dial", "marker", "numeral",
-        "suit", "trousers", "shirt", "tie", "coat", "jacket", "collar", "dress", "skirt",
-        "hair", "his_hair", "fur", "eyebrow", "lash", "eye", "sunglasses", "glasses", "teeth", "lip",
+        "suit", "trousers", "pants", "shirt", "tie", "coat", "jacket", "collar", "dress", "skirt", "sweater", "vest",
+        "fur", "eyebrow", "lash", "eye", "sunglasses", "glasses", "teeth", "lip",
         "bag", "handbag", "shoe", "footwear", "boot", "hat", "cap",
         "wall", "floor", "sky", "mountain", "grass", "stone", "ground", "snow", "background",
         "wood", "sand", "cardboard", "leather", "statue", "sculpture", "design", "rock",
+        "house", "building", "pillar", "window", "door", "railing", "tree", "flower", "flowerpot", "plant", "houseplant",
     )
     accessory_tokens = ("watch", "ring", "jewelry", "bracelet", "strap", "band", "sunglasses", "glasses", "collar")
     hand_acc_tokens = ("watch", "ring", "jewelry", "bracelet", "strap", "band")
 
+    if parsing_masks:
+        for _, raw_mask in parsing_masks.items():
+            m = np.clip(np.asarray(raw_mask, dtype=np.float32), 0.0, 1.0)
+            parsing_skin = np.maximum(parsing_skin, m)
+
     if semantic_masks:
         for raw_label, raw_mask in semantic_masks.items():
-            kl = raw_label.lower()
             m = np.clip(np.asarray(raw_mask, dtype=np.float32), 0.0, 1.0)
-            if any(t in kl for t in exclude_tokens):
+            if _label_matches_tokens(raw_label, parsing_tokens):
+                parsing_skin = np.maximum(parsing_skin, m)
+            elif _label_matches_tokens(raw_label, hair_tokens):
+                hair_union = np.maximum(hair_union, m)
+            elif _label_matches_tokens(raw_label, exclude_tokens):
                 exclude_union = np.maximum(exclude_union, m)
-                if any(t in kl for t in accessory_tokens):
+                if _label_matches_tokens(raw_label, accessory_tokens):
                     accessory_edge_mask |= (m > 0.20)
-                if any(t in kl for t in hand_acc_tokens):
+                if _label_matches_tokens(raw_label, hand_acc_tokens):
                     hand_accessory_mask |= (m > 0.20)
-            elif any(t in kl for t in skin_tokens):
+            elif _label_matches_tokens(raw_label, skin_tokens):
                 explicit_skin = np.maximum(explicit_skin, m)
-            elif any(t in kl for t in person_tokens):
+            elif _label_matches_tokens(raw_label, person_tokens):
                 person_union = np.maximum(person_union, m)
 
     # Eroded safety border around watch/ring/jewelry straps where wrist vs strap is uncertain -> default low
@@ -1127,13 +1213,23 @@ def compute_skin_likelihood_map(
         dil = binary_dilation(accessory_edge_mask, iterations=2).astype(np.float32)
         exclude_union = np.maximum(exclude_union, 0.60 * dil)
 
-    # Priority 1: Explicit semantic skin masks (still filtered against monochrome ink, metal, eyes/teeth/hair/accessories)
-    p1_conf = explicit_skin * np.clip(1.0 - exclude_union, 0.0, 1.0) * non_metal_conf * feature_keep
-    # Guard monochrome illustration 'face' masks (e.g. manga): require either slight skin chroma or smooth photo shading
-    photo_skin_tone = np.clip((sat - 0.06) / 0.10, 0.0, 1.0) * np.clip((0.060 - hf_grain) / 0.025, 0.0, 1.0)
-    p1_conf = p1_conf * np.maximum(photo_skin_tone, 0.0)
+    # Coarse Grounded-SAM2 hair masks can overlap `human_face`; inside explicit skin masks, only suppress
+    # dark/achromatic hair pixels so bangs/eyebrows stay excluded without erasing the warm lit face.
+    warm_face_skin = ((r_c > g_c) & ((r_c - b_c) > 0.045) & (sat > 0.10) & (y_s >= 0.22)).astype(np.float32)
+    effective_hair_exclude = np.where(
+        explicit_skin > 0.25,
+        hair_union * (1.0 - warm_face_skin),
+        hair_union,
+    ).astype(np.float32)
+    effective_exclude = np.maximum(exclude_union, effective_hair_exclude)
 
-    # Priority 2: Chromatic + texture prior inside person masks OR elevated foreground outside exclusions
+    # Priority 1 & 2: Explicit semantic skin masks / optional learned parsing signal
+    # (filtered against monochrome ink, metal, eyes/teeth/hair/accessories)
+    photo_skin_tone = np.clip((sat - 0.06) / 0.10, 0.0, 1.0) * np.clip((0.060 - hf_grain) / 0.025, 0.0, 1.0)
+    semantic_or_parsed = np.maximum(explicit_skin, parsing_skin)
+    p1_conf = semantic_or_parsed * np.clip(1.0 - effective_exclude, 0.0, 1.0) * non_metal_conf * feature_keep * photo_skin_tone
+
+    # Priority 3: Chromatic + texture prior inside person masks OR elevated foreground outside exclusions
     chrom_skin_strict = (
         (r_c > g_c)
         & (g_c >= b_c * 0.93)
@@ -1167,22 +1263,21 @@ def compute_skin_likelihood_map(
         if np.any(valid_d):
             z_lo, z_bg = np.percentile(d[valid_d], [5.0, 82.0])
             # Elevated foreground hand/product context when no person mask exists, or around hand-worn accessories.
-            if z_bg > 1.35 * max(float(z_lo), 1e-4) and np.any(exclude_union > 0.25):
+            if z_bg > 1.35 * max(float(z_lo), 1e-4) and np.any(effective_exclude > 0.25):
                 fg_elev = np.clip((0.86 * z_bg - d) / max(0.25 * z_bg, 0.2), 0.0, 1.0)
                 if has_person_mask:
                     if np.any(hand_accessory_mask):
                         r_px = max(12, int(round(0.30 * min(h, w))))
                         near_hand_acc = binary_dilation(hand_accessory_mask, iterations=r_px).astype(np.float32)
                         fg_context = np.maximum(fg_context, fg_elev * near_hand_acc)
-                else:
+                elif (not semantic_masks) or np.any(hand_accessory_mask):
                     fg_context = np.maximum(fg_context, fg_elev)
 
-    p2_raw = chrom_skin * hue_win * eff_tex_conf * feature_keep * non_metal_conf * np.clip(1.0 - exclude_union, 0.0, 1.0) * fg_context
+    p2_raw = chrom_skin * hue_win * eff_tex_conf * feature_keep * non_metal_conf * np.clip(1.0 - effective_exclude, 0.0, 1.0) * fg_context
     raw_skin = np.maximum(p1_conf, p2_raw).astype(np.float32)
     # Close tiny 1-2px interior skin crease/stubble dropouts while strictly preserving metal/accessory exclusions
-    raw_skin = grey_closing(raw_skin, size=(5, 5)) * non_metal_conf * np.clip(1.0 - exclude_union, 0.0, 1.0)
+    raw_skin = grey_closing(raw_skin, size=(5, 5)) * non_metal_conf * np.clip(1.0 - effective_exclude, 0.0, 1.0)
 
-    # Feather edges gently, then enforce confidence floor so non-skin pixels stay exact 0.0
     # Feather edges gently, ramp smoothly from min_skin_confidence to avoid step edges, and drop tiny noise specks.
     import cv2
     feathered = gaussian_filter(raw_skin, sigma=2.0, mode="reflect")
@@ -1217,6 +1312,47 @@ def get_skin_weight_for_scene(scene: SceneBuffers, settings: object | None = Non
     if not np.any(skin_w > 0.0):
         return None
     return skin_w
+
+
+def apply_skin_material_priors(
+    scene: SceneBuffers,
+    skin_w: np.ndarray | None,
+    params: object | None = None,
+) -> SceneBuffers:
+    """Fill missing (`None`) skin PBR channels (`subsurface`, `roughness`, `metalness`, `specular_level`) gated by `skin_w`.
+
+    Only fills attributes where neither the material model nor the user supplied a map.
+    Non-skin pixels (`skin_w == 0`) remain equal to the renderer's exact default fallbacks
+    so outputs outside `skin_w > 0` remain invariant.
+    """
+    if skin_w is None or not np.any(skin_w > 0.0):
+        return scene
+    from copy import copy
+
+    need_sss = scene.subsurface is None
+    need_r = scene.roughness is None
+    need_m = scene.metalness is None
+    need_sl = scene.specular_level is None
+    if not (need_sss or need_r or need_m or need_sl):
+        return scene
+
+    sw = np.clip(np.asarray(skin_w, dtype=np.float32), 0.0, 1.0)
+    fill_sss = float(getattr(params, "fill_subsurface", 0.30)) if params is not None else 0.30
+    fill_r = float(getattr(params, "fill_roughness", 0.54)) if params is not None else 0.54
+    fill_m = float(getattr(params, "fill_metalness", 0.0)) if params is not None else 0.0
+    fill_sl = float(getattr(params, "fill_specular_level", 0.035)) if params is not None else 0.035
+
+    out = copy(scene)
+    if need_sss:
+        out.subsurface = np.clip(sw * fill_sss, 0.0, 1.0).astype(np.float32)
+        out.material_metadata = {**out.material_metadata, "skin_subsurface_auto": True}
+    if need_r:
+        out.roughness = np.clip((1.0 - sw) * 0.75 + sw * fill_r, 0.0, 1.0).astype(np.float32)
+    if need_m:
+        out.metalness = np.clip((1.0 - sw) * 0.0 + sw * fill_m, 0.0, 1.0).astype(np.float32)
+    if need_sl:
+        out.specular_level = np.clip((1.0 - sw) * 0.04 + sw * fill_sl, 0.0, 1.0).astype(np.float32)
+    return out
 
 
 def refine_source_shading_with_albedo(

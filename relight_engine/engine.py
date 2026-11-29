@@ -22,17 +22,29 @@ from .geometry import (
     clean_depth_background_skirt,
     integrate_normals_with_depth_prior,
     extract_micro_normal_bump,
+    estimate_subject_bounding_sphere,
 )
-from .lighting import evaluate_rig, compute_indirect_bounce, compute_indirect_specular, compute_volumetric_beam
+from .lighting import (
+    evaluate_rig,
+    compute_indirect_bounce,
+    compute_indirect_specular,
+    compute_volumetric_beam,
+    _effective_material_maps,
+)
+from .subsurface import compute_burley_ssss, compute_ssss_transmission
+from .reflections import compute_screen_space_reflections
+from .color import luminance, srgb_to_linear
 from .calibration import (
     suggest_material_priors_from_semantics,
     refine_source_shading_with_albedo,
     calibrate_conductor_from_appearance,
     get_skin_weight_for_scene,
+    apply_skin_material_priors,
 )
 from .composite import (
     compose_hybrid_neural,
     compose_intrinsic,
+    compose_forward,
     compose_source_preserving,
     _compose_intrinsic_output,
     _depth_guided_smooth,
@@ -239,11 +251,29 @@ def _rigs_identical(a: LightingRig, b: LightingRig) -> bool:
     return ea.env_map.shape == eb.env_map.shape and bool(np.array_equal(ea.env_map, eb.env_map))
 
 
+def _resolve_canonical_skin_weight(
+    raw_scene: SceneBuffers,
+    work_scene: SceneBuffers,
+    settings: EngineSettings,
+) -> np.ndarray | None:
+    """Resolve `skin_w` anchored to `raw_scene` depth while honoring `work_scene` metalness exclusions."""
+    sw = get_skin_weight_for_scene(raw_scene, settings)
+    if sw is None:
+        return None
+    if work_scene.metalness is not None:
+        non_metal = np.clip((0.15 - np.asarray(work_scene.metalness, dtype=np.float32)) / 0.10, 0.0, 1.0)
+        sw = (sw * non_metal).astype(np.float32)
+    if not np.any(sw > 0.0):
+        return None
+    return sw
+
+
 def _effective_source_diffuse(
     scene: SceneBuffers,
     normals: np.ndarray,
     source_d: np.ndarray,
     settings: EngineSettings,
+    skin_w: np.ndarray | None = None,
 ) -> np.ndarray:
     """Combine analytic source_rig with optional order-2 SH fit and depth-smoothed source shading."""
     base_src = source_d
@@ -285,7 +315,7 @@ def _effective_source_diffuse(
     if os.environ.get("RELIGHT_ABLATE_EFF_SD_FLOOR") == "1":
         # Phase 1 ablation hook: floor source_shading to geometric SH irradiance across all pixels.
         rel_y = np.maximum(rel_y, 0.90 * (sd_y / med_sd))
-    skin_w = get_skin_weight_for_scene(scene, settings)
+    skin_w = skin_w if skin_w is not None else get_skin_weight_for_scene(scene, settings)
     if skin_w is not None:
         # Stage 1 (Source floor): prevent skin albedo bias from collapsing eff_sd on skin_w pixels.
         floor_k = float(settings.skin_fidelity.floor_k)
@@ -306,11 +336,12 @@ def _apply_skin_irradiance_cap(
     target_d: np.ndarray,
     target_s: np.ndarray,
     settings: EngineSettings,
+    skin_w: np.ndarray | None = None,
 ) -> tuple[np.ndarray, np.ndarray]:
     """Stage 5 (Irradiance cap): softly cap target/source ratio on skin_w pixels; strict no-op where skin_w == 0."""
     if source_d is None:
         return target_d, target_s
-    skin_w = get_skin_weight_for_scene(scene, settings)
+    skin_w = skin_w if skin_w is not None else get_skin_weight_for_scene(scene, settings)
     if skin_w is None:
         return target_d, target_s
     sf = settings.skin_fidelity
@@ -331,6 +362,8 @@ def _prepare_working_scene(
     scene: SceneBuffers,
     settings: EngineSettings,
     camera: CameraModel | None = None,
+    *,
+    apply_skin_fill: bool = True,
 ) -> SceneBuffers:
     """Apply non-destructive working-buffer enrichments (skirt clean, edge depth, normal-depth fusion, semantic PBR priors, albedo-guided shading)."""
     need_copy = bool(
@@ -371,12 +404,19 @@ def _prepare_working_scene(
             work_scene.material_metadata = dict(mat_maps.metadata)
 
     if getattr(settings, "auto_conductor_calibration", False):
-        cond_res = calibrate_conductor_from_appearance(work_scene)
+        cond_res = calibrate_conductor_from_appearance(
+            work_scene,
+            textured_conductor=bool(getattr(settings, "textured_conductor_calibration", False)),
+        )
         if cond_res is not None:
             work_scene.metalness, work_scene.roughness = cond_res
 
     if getattr(settings, "albedo_guided_source_shading", False) and work_scene.albedo is not None:
         work_scene.source_shading = refine_source_shading_with_albedo(work_scene, work_scene.source_shading)
+
+    if apply_skin_fill and bool(settings.skin_fidelity.enabled):
+        skin_w_fill = _resolve_canonical_skin_weight(scene, work_scene, settings)
+        work_scene = apply_skin_material_priors(work_scene, skin_w_fill, settings.skin_fidelity)
 
     return work_scene
 
@@ -424,7 +464,19 @@ def relight(
         eff_settings = settings
         preview_side = settings.preview_max_side
 
-    work_scene = _prepare_working_scene(scene, eff_settings, camera=camera)
+    base_work_scene = _prepare_working_scene(scene, eff_settings, camera=camera, apply_skin_fill=False)
+    canon_skin_w = _resolve_canonical_skin_weight(scene, base_work_scene, eff_settings)
+    if bool(eff_settings.skin_fidelity.enabled) and canon_skin_w is not None:
+        work_scene = apply_skin_material_priors(base_work_scene, canon_skin_w, eff_settings.skin_fidelity)
+        skin_mat_filled = (
+            (base_work_scene.subsurface is None and work_scene.subsurface is not None)
+            or (base_work_scene.roughness is None and work_scene.roughness is not None)
+            or (base_work_scene.metalness is None and work_scene.metalness is not None)
+            or (base_work_scene.specular_level is None and work_scene.specular_level is not None)
+        )
+    else:
+        work_scene = base_work_scene
+        skin_mat_filled = False
 
     use_preview_downscale = preview_side is not None and max(work_scene.shape) > int(preview_side)
 
@@ -449,6 +501,8 @@ def relight(
                 work_scene.rgb_srgb,
                 strength=float(eff_settings.micro_normal_bump),
                 roughness=work_scene.roughness,
+                albedo=work_scene.albedo,
+                edge_halftone_suppress=bool(getattr(eff_settings, "micro_bump_edge_halftone_suppress", False)),
             )
 
     gate_report = None
@@ -474,8 +528,8 @@ def relight(
     else:
         effective_mode = requested_mode
 
-    if effective_mode == "intrinsic" and scene.albedo is None:
-        raise ValueError("renderer_mode='intrinsic' requires scene.albedo to be populated.")
+    if effective_mode in ("intrinsic", "forward") and scene.albedo is None:
+        raise ValueError(f"renderer_mode={effective_mode!r} requires scene.albedo to be populated.")
     if effective_mode == "hybrid_neural" and neural_relighter is None:
         raise ValueError("renderer_mode='hybrid_neural' requires a NeuralRelighter instance.")
 
@@ -494,6 +548,8 @@ def relight(
                 eval_scene.rgb_srgb,
                 strength=float(eff_settings.micro_normal_bump),
                 roughness=eval_scene.roughness,
+                albedo=eval_scene.albedo,
+                edge_halftone_suppress=bool(getattr(eff_settings, "micro_bump_edge_halftone_suppress", False)),
             )
     else:
         eval_scene, eval_cam = work_scene, camera
@@ -508,30 +564,66 @@ def relight(
     # 4. Fill (preserve_fill_balance): kept standard (-9.3% negative error share in Phase 1 ablation).
     # 5. Irradiance cap (_apply_skin_irradiance_cap): compresses target/source ratio above shoulder_start on skin.
     add_mode = bool(eff_settings.preserve_source_lighting or eff_settings.operation == "add")
-    skin_w_eval = get_skin_weight_for_scene(eval_scene, eff_settings)
+    bypass_skin_ratio_guards = (effective_mode == "forward")
+    if canon_skin_w is not None and use_preview_downscale:
+        import cv2
+        skin_w_eval: np.ndarray | None = cv2.resize(
+            canon_skin_w,
+            (eval_scene.shape[1], eval_scene.shape[0]),
+            interpolation=cv2.INTER_AREA,
+        ).astype(np.float32)
+    else:
+        skin_w_eval = canon_skin_w
+
+    if skin_mat_filled and (not add_mode):
+        if use_preview_downscale:
+            noskin_eval_scene, _ = _get_or_create_preview_scene(base_work_scene, camera, int(preview_side))
+        else:
+            noskin_eval_scene = base_work_scene
+    else:
+        noskin_eval_scene = eval_scene
+
     target_d, target_s, visibility, tgt_details = evaluate_rig(
         eval_scene, eval_cam, eval_points, eval_normals, target_rig, eff_settings,
         return_details=True,
     )
     weighted_vis = tgt_details["shadow_visibility_weighted"]
-    target_d_raw = target_d
-    target_s_raw = target_s
+    if skin_mat_filled and (not add_mode):
+        target_d_raw, target_s_raw, _ = evaluate_rig(
+            noskin_eval_scene, eval_cam, eval_points, eval_normals, target_rig, eff_settings,
+            precomputed_visibility=tgt_details["per_light_visibility"],
+        )
+    else:
+        target_d_raw = target_d
+        target_s_raw = target_s
     if float(eff_settings.indirect_bounce_strength) > 0.0:
         bounce_d = compute_indirect_bounce(
-            eval_scene, eval_points, eval_normals, target_d, eff_settings
+            eval_scene, eval_points, eval_normals, target_d, eff_settings, camera=eval_cam
         )
-        target_d_raw = target_d + bounce_d
-        if skin_w_eval is not None and float(eff_settings.skin_fidelity.bounce_k) > 0.0:
+        if skin_mat_filled and (not add_mode):
+            bounce_d_raw = compute_indirect_bounce(
+                noskin_eval_scene, eval_points, eval_normals, target_d_raw, eff_settings, camera=eval_cam
+            )
+            target_d_raw = target_d_raw + bounce_d_raw
+        else:
+            target_d_raw = target_d + bounce_d
+        if (not bypass_skin_ratio_guards) and skin_w_eval is not None and float(eff_settings.skin_fidelity.bounce_k) > 0.0:
             bounce_d_skin = (bounce_d * (1.0 - float(eff_settings.skin_fidelity.bounce_k) * skin_w_eval[..., None])).astype(np.float32)
             target_d = target_d + bounce_d_skin
         else:
-            target_d = target_d_raw
+            target_d = target_d + bounce_d
         if float(getattr(eff_settings, "indirect_specular_strength", 0.0)) > 0.0:
             spec_b = compute_indirect_specular(
                 eval_scene, eval_points, eval_normals, bounce_d, eff_settings
             )
             target_s = target_s + spec_b
-            target_s_raw = target_s_raw + spec_b
+            if skin_mat_filled and (not add_mode):
+                spec_b_raw = compute_indirect_specular(
+                    noskin_eval_scene, eval_points, eval_normals, bounce_d_raw, eff_settings
+                )
+                target_s_raw = target_s_raw + spec_b_raw
+            else:
+                target_s_raw = target_s_raw + spec_b
     if float(getattr(eff_settings, "volumetric_beam_strength", 0.0)) > 0.0:
         v_beam = compute_volumetric_beam(
             eval_scene, eval_points, target_rig, visibility, eff_settings
@@ -541,12 +633,15 @@ def relight(
     source_d: np.ndarray | None = None
     source_s: np.ndarray | None = None
     source_d_off: np.ndarray | None = None
+    source_s_off: np.ndarray | None = None
     need_source_eval = (
         add_mode
         or effective_mode in ("ratio", "intrinsic")
         or float(eff_settings.background_light_influence) < 1.0 - 1e-6
-        or float(eff_settings.real_image_preservation) > 0.0
-        or float(eff_settings.highlight_relocation_strength) > 0.0
+        or (effective_mode != "forward" and (
+            float(eff_settings.real_image_preservation) > 0.0
+            or float(eff_settings.highlight_relocation_strength) > 0.0
+        ))
     )
     src_exp = float(eff_settings.source_exposure_scale)
     src_wb = np.asarray(eff_settings.source_white_balance, dtype=np.float32)[None, None, :]
@@ -555,22 +650,155 @@ def relight(
             source_d = target_d
             source_s = target_s
             source_d_off = target_d_raw
+            source_s_off = target_s_raw
         else:
-            source_d_raw, source_s, _ = evaluate_rig(
-                eval_scene, eval_cam, eval_points, eval_normals, source_rig, eff_settings
+            source_d_raw, source_s, _, src_details = evaluate_rig(
+                eval_scene, eval_cam, eval_points, eval_normals, source_rig, eff_settings,
+                return_details=True,
             )
             source_d_raw = (source_d_raw * src_exp * src_wb).astype(np.float32)
             source_s = (source_s * src_exp * src_wb).astype(np.float32)
             if skin_w_eval is not None:
                 eff_off_cfg = replace(eff_settings, skin_fidelity=replace(eff_settings.skin_fidelity, enabled=False))
-                source_d_off = _effective_source_diffuse(eval_scene, eval_normals, source_d_raw, eff_off_cfg)
-            source_d = _effective_source_diffuse(eval_scene, eval_normals, source_d_raw, eff_settings)
+                if skin_mat_filled and (not add_mode):
+                    src_d_ns, src_s_ns, _ = evaluate_rig(
+                        noskin_eval_scene, eval_cam, eval_points, eval_normals, source_rig, eff_settings,
+                        precomputed_visibility=src_details["per_light_visibility"],
+                    )
+                    src_d_ns = (src_d_ns * src_exp * src_wb).astype(np.float32)
+                    source_s_off = (src_s_ns * src_exp * src_wb).astype(np.float32)
+                    source_d_off = (
+                        src_d_ns
+                        if bypass_skin_ratio_guards
+                        else _effective_source_diffuse(noskin_eval_scene, eval_normals, src_d_ns, eff_off_cfg)
+                    )
+                else:
+                    source_d_off = (
+                        source_d_raw
+                        if bypass_skin_ratio_guards
+                        else _effective_source_diffuse(eval_scene, eval_normals, source_d_raw, eff_off_cfg)
+                    )
+                    source_s_off = source_s
+            source_d = (
+                source_d_raw
+                if bypass_skin_ratio_guards
+                else _effective_source_diffuse(eval_scene, eval_normals, source_d_raw, eff_settings, skin_w=skin_w_eval)
+            )
     if add_mode:
         assert source_d is not None and source_s is not None
         target_d = source_d + target_d
         target_s = source_s + target_s
-    elif (not _rigs_identical(source_rig, target_rig)) and source_d is not None:
-        target_d, target_s = _apply_skin_irradiance_cap(eval_scene, source_d, target_d, target_s, eff_settings)
+    elif (not bypass_skin_ratio_guards) and (not _rigs_identical(source_rig, target_rig)) and source_d is not None:
+        target_d, target_s = _apply_skin_irradiance_cap(eval_scene, source_d, target_d, target_s, eff_settings, skin_w=skin_w_eval)
+
+    # Phase 6: Screen-space Burley SSS + thin-object transmission (masked strictly by subsurface > 0)
+    # and Screen-space reflections via Hi-Z depth traversal (masked strictly by metalness > 0.2 or roughness < 0.35).
+    is_noop_identity = (
+        (not add_mode)
+        and _rigs_identical(source_rig, target_rig)
+        and abs(src_exp - 1.0) < 1e-6
+        and bool(np.allclose(src_wb, 1.0, atol=1e-6))
+    )
+    use_ssss = bool(getattr(eff_settings, "ssss_enabled", False)) and (not is_noop_identity or effective_mode == "forward")
+    use_sss_trans = bool(getattr(eff_settings, "ssss_transmission", False)) and (not is_noop_identity or effective_mode == "forward")
+    use_ssr = bool(getattr(eff_settings, "ssr_enabled", False)) and (not is_noop_identity or effective_mode == "forward")
+    if use_ssss or use_sss_trans or use_ssr:
+        _, r_subj_p6, _, _ = estimate_subject_bounding_sphere(eval_scene, camera=eval_cam, points=eval_points)
+        eff_r, eff_m, eff_sl, eff_sc, _, _, eff_sss = _effective_material_maps(eval_scene)
+        track_noskin_p6 = (skin_w_eval is not None) and (not add_mode)
+        if use_ssss and np.any(eff_sss > 1e-5):
+            target_d = compute_burley_ssss(
+                target_d,
+                eval_scene.depth,
+                eff_sss,
+                r_subject=r_subj_p6,
+                camera=eval_cam,
+                width_scale=float(getattr(eff_settings, "ssss_width_scale", 1.0)),
+            )
+            if track_noskin_p6:
+                ns_sss = _effective_material_maps(noskin_eval_scene)[6]
+                if np.any(ns_sss > 1e-5):
+                    target_d_raw = compute_burley_ssss(
+                        target_d_raw,
+                        noskin_eval_scene.depth,
+                        ns_sss,
+                        r_subject=r_subj_p6,
+                        camera=eval_cam,
+                        width_scale=float(getattr(eff_settings, "ssss_width_scale", 1.0)),
+                    )
+        if use_sss_trans and np.any(eff_sss > 1e-5):
+            trans_d = compute_ssss_transmission(
+                eval_scene, eval_cam, eval_points, eval_normals, target_rig, eff_sss, eff_settings,
+                r_subject=r_subj_p6,
+            )
+            target_d = (target_d + trans_d).astype(np.float32)
+            if track_noskin_p6:
+                ns_sss = _effective_material_maps(noskin_eval_scene)[6]
+                if np.any(ns_sss > 1e-5):
+                    if (
+                        not skin_mat_filled
+                        and np.array_equal(eff_sss, ns_sss)
+                    ):
+                        target_d_raw = (target_d_raw + trans_d).astype(np.float32)
+                    else:
+                        trans_d_ns = compute_ssss_transmission(
+                            noskin_eval_scene, eval_cam, eval_points, eval_normals, target_rig, ns_sss, eff_settings,
+                            r_subject=r_subj_p6,
+                        )
+                        target_d_raw = (target_d_raw + trans_d_ns).astype(np.float32)
+        if use_ssr and np.any((eff_m > 0.20) | (eff_r < 0.35)):
+            def _ssr_radiance_buffer(sc_buf: SceneBuffers, td_buf: np.ndarray, ts_buf: np.ndarray, sd_buf: np.ndarray | None) -> np.ndarray:
+                if sc_buf.albedo is not None:
+                    return (srgb_to_linear(sc_buf.albedo) * np.maximum(td_buf, 0.0) + np.maximum(ts_buf, 0.0)).astype(np.float32)
+                if sd_buf is not None:
+                    gain_lin = np.clip(np.maximum(td_buf, 0.0) / np.maximum(sd_buf, 0.08), 0.0, 4.0)
+                    return (srgb_to_linear(sc_buf.rgb_srgb) * gain_lin + np.maximum(ts_buf, 0.0)).astype(np.float32)
+                return (srgb_to_linear(sc_buf.rgb_srgb) + np.maximum(ts_buf, 0.0)).astype(np.float32)
+
+            rad_lin = _ssr_radiance_buffer(eval_scene, target_d, target_s, source_d)
+            ssr_spec = compute_screen_space_reflections(
+                eval_scene,
+                eval_cam,
+                eval_points,
+                eval_normals,
+                rad_lin,
+                eff_m,
+                eff_r,
+                eff_sl,
+                eff_sc,
+                env_fallback=tgt_details.get("env_specular"),
+                max_steps=int(getattr(eff_settings, "ssr_steps", 32)),
+                strength=float(getattr(eff_settings, "ssr_strength", 0.65)),
+                r_subject=r_subj_p6,
+            )
+            target_s = (target_s + ssr_spec).astype(np.float32)
+            if track_noskin_p6:
+                ns_r, ns_m, ns_sl, ns_sc, _, _, _ = _effective_material_maps(noskin_eval_scene)
+                if np.any((ns_m > 0.20) | (ns_r < 0.35)):
+                    rad_lin_ns = _ssr_radiance_buffer(noskin_eval_scene, target_d_raw, target_s_raw, source_d_off)
+                    if (
+                        np.array_equal(eff_m, ns_m)
+                        and np.array_equal(eff_r, ns_r)
+                        and np.allclose(rad_lin, rad_lin_ns, atol=1e-6)
+                    ):
+                        target_s_raw = (target_s_raw + ssr_spec).astype(np.float32)
+                    else:
+                        ssr_ns = compute_screen_space_reflections(
+                            noskin_eval_scene,
+                            eval_cam,
+                            eval_points,
+                            eval_normals,
+                            rad_lin_ns,
+                            ns_m,
+                            ns_r,
+                            ns_sl,
+                            ns_sc,
+                            env_fallback=tgt_details.get("env_specular"),
+                            max_steps=int(getattr(eff_settings, "ssr_steps", 32)),
+                            strength=float(getattr(eff_settings, "ssr_strength", 0.65)),
+                            r_subject=r_subj_p6,
+                        )
+                        target_s_raw = (target_s_raw + ssr_ns).astype(np.float32)
 
     if use_preview_downscale and eff_settings.preview_upsample:
         if points is None or normals is None or geometry_conf is None:
@@ -594,25 +822,42 @@ def relight(
         if source_s is not None:
             source_s = up[idx]
         source_d_off_up = source_d_off
+        source_s_off_up = source_s_off if source_s_off is not None else source_s
         if source_d_off is not None and (not add_mode):
-            up_off = depth_guided_upsample_batch([target_d_raw, target_s_raw, source_d_off], work_scene.depth, eval_scene.depth)
+            up_list = [target_d_raw, target_s_raw, source_d_off]
+            if source_s_off_up is not None:
+                up_list.append(source_s_off_up)
+            up_off = depth_guided_upsample_batch(up_list, work_scene.depth, eval_scene.depth)
             target_d_raw, target_s_raw, source_d_off_up = up_off[0], up_off[1], up_off[2]
+            if source_s_off_up is not None:
+                source_s_off_up = up_off[3]
+        elif skin_mat_filled and (not add_mode):
+            up_off = depth_guided_upsample_batch([target_d_raw, target_s_raw], work_scene.depth, eval_scene.depth)
+            target_d_raw, target_s_raw = up_off[0], up_off[1]
         comp_scene = work_scene
+        noskin_comp_scene = base_work_scene if (skin_mat_filled and (not add_mode)) else comp_scene
         comp_normals = normals
         comp_geom_conf = geometry_conf
+        comp_skin_w = canon_skin_w
         metric_scene = scene
     elif use_preview_downscale:
         source_d_off_up = source_d_off
+        source_s_off_up = source_s_off if source_s_off is not None else source_s
         comp_scene = eval_scene
+        noskin_comp_scene = noskin_eval_scene if (skin_mat_filled and (not add_mode)) else comp_scene
         comp_normals = eval_normals
         comp_geom_conf = eval_geom_conf
+        comp_skin_w = skin_w_eval
         metric_scene = eval_scene
     else:
         source_d_off_up = source_d_off
+        source_s_off_up = source_s_off if source_s_off is not None else source_s
         comp_scene = work_scene
+        noskin_comp_scene = base_work_scene if (skin_mat_filled and (not add_mode)) else comp_scene
         assert normals is not None and geometry_conf is not None
         comp_normals = normals
         comp_geom_conf = geometry_conf
+        comp_skin_w = canon_skin_w
         metric_scene = scene
 
     neural_metadata = None
@@ -626,17 +871,42 @@ def relight(
             source_diffuse=source_d,
             source_specular=source_s,
             target_rig=target_rig,
+            skin_w=comp_skin_w,
         )
-        if skin_w_eval is not None and (not add_mode) and source_d_off_up is not None:
+        if comp_skin_w is not None and (not add_mode) and source_d_off_up is not None:
             eff_off_cfg = replace(eff_settings, skin_fidelity=replace(eff_settings.skin_fidelity, enabled=False))
             out_off, _ = compose_intrinsic(
-                comp_scene, target_d_raw, target_s_raw, comp_geom_conf, eff_off_cfg,
-                source_diffuse=source_d_off_up, source_specular=source_s, target_rig=target_rig,
+                noskin_comp_scene, target_d_raw, target_s_raw, comp_geom_conf, eff_off_cfg,
+                source_diffuse=source_d_off_up, source_specular=source_s_off_up, target_rig=target_rig,
             )
-            sw_c = get_skin_weight_for_scene(comp_scene, eff_settings)
-            if sw_c is not None:
-                out = np.where(sw_c[..., None] > 0.0, (1.0 - sw_c[..., None]) * out_off + sw_c[..., None] * out, out_off).astype(np.float32)
+            out = np.where(comp_skin_w[..., None] > 0.0, (1.0 - comp_skin_w[..., None]) * out_off + comp_skin_w[..., None] * out, out_off).astype(np.float32)
         mode_label = "2.5D intrinsic de-lighting and re-rendering"
+    elif effective_mode == "forward":
+        out, ratio = compose_forward(
+            comp_scene,
+            target_d,
+            target_s,
+            comp_geom_conf,
+            eff_settings,
+            shadow_visibility=visibility,
+            source_diffuse=source_d,
+            target_rig=target_rig,
+            skin_w=comp_skin_w,
+        )
+        if comp_skin_w is not None and (not add_mode):
+            eff_off_cfg = replace(eff_settings, skin_fidelity=replace(eff_settings.skin_fidelity, enabled=False))
+            out_off, _ = compose_forward(
+                noskin_comp_scene,
+                target_d_raw,
+                target_s_raw,
+                comp_geom_conf,
+                eff_off_cfg,
+                shadow_visibility=visibility,
+                source_diffuse=source_d_off_up,
+                target_rig=target_rig,
+            )
+            out = np.where(comp_skin_w[..., None] > 0.0, (1.0 - comp_skin_w[..., None]) * out_off + comp_skin_w[..., None] * out, out_off).astype(np.float32)
+        mode_label = "Experimental forward physical rendering (Phase 5)"
     elif effective_mode == "hybrid_neural":
         neural_pred = neural_relighter.render(
             comp_scene, target_d, target_s, target_rig, eff_settings
@@ -674,16 +944,15 @@ def relight(
             comp_geom_conf,
             eff_settings,
             target_rig=target_rig,
+            skin_w=comp_skin_w,
         )
-        if skin_w_eval is not None and (not add_mode) and source_d_off_up is not None:
+        if comp_skin_w is not None and (not add_mode) and source_d_off_up is not None:
             eff_off_cfg = replace(eff_settings, skin_fidelity=replace(eff_settings.skin_fidelity, enabled=False))
             out_off, _ = compose_source_preserving(
-                comp_scene, source_d_off_up, target_d_raw, source_s, target_s_raw,
+                noskin_comp_scene, source_d_off_up, target_d_raw, source_s_off_up, target_s_raw,
                 comp_geom_conf, eff_off_cfg, target_rig=target_rig,
             )
-            sw_c = get_skin_weight_for_scene(comp_scene, eff_settings)
-            if sw_c is not None:
-                out = np.where(sw_c[..., None] > 0.0, (1.0 - sw_c[..., None]) * out_off + sw_c[..., None] * out, out_off).astype(np.float32)
+            out = np.where(comp_skin_w[..., None] > 0.0, (1.0 - comp_skin_w[..., None]) * out_off + comp_skin_w[..., None] * out, out_off).astype(np.float32)
         mode_label = "2.5D source-to-target relighting"
 
     active = (
@@ -836,6 +1105,8 @@ class RelightSession:
                 work_scene.rgb_srgb,
                 strength=float(base_settings.micro_normal_bump),
                 roughness=work_scene.roughness,
+                albedo=work_scene.albedo,
+                edge_halftone_suppress=bool(getattr(base_settings, "micro_bump_edge_halftone_suppress", False)),
             )
         self.points = points
         self.normals = normals
@@ -894,8 +1165,8 @@ class RelightSession:
                 "RelightSession does not support renderer_mode='hybrid_neural'; use relight(..., neural_relighter=...) outside the deterministic preservation session."
             )
         effective_mode = ("intrinsic" if self.scene.albedo is not None else "ratio") if requested_mode == "auto" else requested_mode
-        if effective_mode == "intrinsic" and self.scene.albedo is None:
-            raise ValueError("renderer_mode='intrinsic' requires scene.albedo to be populated.")
+        if effective_mode in ("intrinsic", "forward") and self.scene.albedo is None:
+            raise ValueError(f"renderer_mode={effective_mode!r} requires scene.albedo to be populated.")
 
         if cfg.quality_mode == "preview":
             eff = replace(cfg, shadow_steps=min(cfg.shadow_steps, 12), shadow_adaptive_sampling=False, shadow_smooth_passes=1)
@@ -913,14 +1184,16 @@ class RelightSession:
             ev_sc, ev_cam, ev_pts, ev_nrm = self.work_scene, self.camera, self.points, self.normals
 
         add_mode = bool(eff.preserve_source_lighting or eff.operation == "add")
-        skin_w_ev = get_skin_weight_for_scene(ev_sc, eff)
+        bypass_skin_ratio_guards = (effective_mode == "forward")
+        canon_sw = _resolve_canonical_skin_weight(self.scene, ev_sc, eff)
+        skin_w_ev = canon_sw
         target_d, target_s, visibility, tgt_details = evaluate_rig(
             ev_sc, ev_cam, ev_pts, ev_nrm, target_rig, eff, return_details=True
         )
         weighted_vis = tgt_details["shadow_visibility_weighted"]
         if float(eff.indirect_bounce_strength) > 0.0:
-            bounce_d = compute_indirect_bounce(ev_sc, ev_pts, ev_nrm, target_d, eff)
-            if skin_w_ev is not None and float(eff.skin_fidelity.bounce_k) > 0.0:
+            bounce_d = compute_indirect_bounce(ev_sc, ev_pts, ev_nrm, target_d, eff, camera=ev_cam)
+            if (not bypass_skin_ratio_guards) and skin_w_ev is not None and float(eff.skin_fidelity.bounce_k) > 0.0:
                 bounce_d = (bounce_d * (1.0 - float(eff.skin_fidelity.bounce_k) * skin_w_ev[..., None])).astype(np.float32)
             target_d = target_d + bounce_d
             if float(getattr(eff, "indirect_specular_strength", 0.0)) > 0.0:
@@ -934,8 +1207,10 @@ class RelightSession:
             add_mode
             or effective_mode in ("ratio", "intrinsic")
             or float(eff.background_light_influence) < 1.0 - 1e-6
-            or float(eff.real_image_preservation) > 0.0
-            or float(eff.highlight_relocation_strength) > 0.0
+            or (effective_mode != "forward" and (
+                float(eff.real_image_preservation) > 0.0
+                or float(eff.highlight_relocation_strength) > 0.0
+            ))
         )
         src_exp = float(eff.source_exposure_scale)
         src_wb = np.asarray(eff.source_white_balance, dtype=np.float32)[None, None, :]
@@ -947,13 +1222,17 @@ class RelightSession:
                 source_d, source_s, _ = evaluate_rig(ev_sc, ev_cam, ev_pts, ev_nrm, self.source_rig, eff)
                 source_d = (source_d * src_exp * src_wb).astype(np.float32)
                 source_s = (source_s * src_exp * src_wb).astype(np.float32)
-                source_d = _effective_source_diffuse(ev_sc, ev_nrm, source_d, eff)
+                source_d = (
+                    source_d
+                    if bypass_skin_ratio_guards
+                    else _effective_source_diffuse(ev_sc, ev_nrm, source_d, eff, skin_w=skin_w_ev)
+                )
         if add_mode:
             assert source_d is not None and source_s is not None
             target_d = source_d + target_d
             target_s = source_s + target_s
-        elif (not _rigs_identical(self.source_rig, target_rig)) and source_d is not None:
-            target_d, target_s = _apply_skin_irradiance_cap(ev_sc, source_d, target_d, target_s, eff)
+        elif (not bypass_skin_ratio_guards) and (not _rigs_identical(self.source_rig, target_rig)) and source_d is not None:
+            target_d, target_s = _apply_skin_irradiance_cap(ev_sc, source_d, target_d, target_s, eff, skin_w=skin_w_ev)
 
         if use_prev and eff.preview_upsample:
             to_up = [target_d, target_s, visibility, weighted_vis]
@@ -978,6 +1257,15 @@ class RelightSession:
         comp_sc = self.work_scene if hi_res else self.prev_scene
         comp_nrm = self.normals if hi_res else self.prev_normals
         comp_conf = self.geom_conf if hi_res else self.prev_geom_conf
+        if canon_sw is not None and (not hi_res):
+            import cv2
+            comp_sw: np.ndarray | None = cv2.resize(
+                canon_sw,
+                (comp_sc.shape[1], comp_sc.shape[0]),
+                interpolation=cv2.INTER_AREA,
+            ).astype(np.float32)
+        else:
+            comp_sw = canon_sw
         eps = 1e-4
 
         if effective_mode == "intrinsic":
@@ -1012,15 +1300,33 @@ class RelightSession:
                 source_diffuse=source_d,
                 source_specular=source_s,
                 target_rig=target_rig,
+                skin_w=comp_sw,
+            )
+        elif effective_mode == "forward":
+            out, ratio = compose_forward(
+                comp_sc,
+                target_d,
+                target_s,
+                comp_conf,
+                eff,
+                shadow_visibility=visibility,
+                source_diffuse=source_d,
+                target_rig=target_rig,
+                skin_w=comp_sw,
             )
         else:
             assert source_d is not None and source_s is not None
             out, ratio = compose_source_preserving(
-                comp_sc, source_d, target_d, source_s, target_s, comp_conf, eff, target_rig=target_rig
+                comp_sc, source_d, target_d, source_s, target_s, comp_conf, eff,
+                target_rig=target_rig, skin_w=comp_sw,
             )
 
+        mode_name = {
+            "intrinsic": "2.5D intrinsic de-lighting and re-rendering",
+            "forward": "Experimental forward physical rendering (Phase 5)",
+        }.get(effective_mode, "2.5D source-to-target relighting")
         metrics = {
-            "mode": "2.5D intrinsic de-lighting and re-rendering" if effective_mode == "intrinsic" else "2.5D source-to-target relighting",
+            "mode": mode_name,
             "renderer_mode": effective_mode,
             **_pipeline_observability(self.scene, requested_mode, effective_mode, target_rig),
             "quality_mode": eff.quality_mode,

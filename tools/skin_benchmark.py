@@ -48,7 +48,13 @@ def _pos(x) -> tuple[float, float, float]:
     return (float(x[0]), float(x[1]), float(x[2]))
 
 
-def build_benchmark_rigs(scene: SceneBuffers, camera, mode: str) -> tuple[LightingRig, LightingRig]:
+def build_benchmark_rigs(
+    scene: SceneBuffers,
+    camera,
+    mode: str,
+    *,
+    use_bounding_sphere: bool = False,
+) -> tuple[LightingRig, LightingRig]:
     src_rig = LightingRig(
         ambient_strength=0.5,
         lights=(Light("src", "directional", direction=(0.0, 0.0, -1.0), strength=0.5, casts_shadows=False),),
@@ -58,21 +64,21 @@ def build_benchmark_rigs(scene: SceneBuffers, camera, mode: str) -> tuple[Lighti
             ambient_color=(0.15, 0.15, 0.18),
             ambient_strength=0.14,
             lights=(
-                Light("red_bl", "point", position=_pos(place_point_light_at_uv(scene, camera, 0.12, 0.85)), color=(1.0, 0.12, 0.10), strength=3.4, radius=0.28, casts_shadows=True),
-                Light("yel_tm", "point", position=_pos(place_point_light_at_uv(scene, camera, 0.50, 0.10)), color=(1.0, 0.85, 0.15), strength=3.2, radius=0.28, casts_shadows=True),
-                Light("blu_r", "point", position=_pos(place_point_light_at_uv(scene, camera, 0.88, 0.50)), color=(0.12, 0.45, 1.0), strength=3.4, radius=0.28, casts_shadows=True),
+                Light("red_bl", "point", position=_pos(place_point_light_at_uv(scene, camera, 0.12, 0.85, use_bounding_sphere=use_bounding_sphere)), color=(1.0, 0.12, 0.10), strength=3.4, radius=0.28, casts_shadows=True),
+                Light("yel_tm", "point", position=_pos(place_point_light_at_uv(scene, camera, 0.50, 0.10, use_bounding_sphere=use_bounding_sphere)), color=(1.0, 0.85, 0.15), strength=3.2, radius=0.28, casts_shadows=True),
+                Light("blu_r", "point", position=_pos(place_point_light_at_uv(scene, camera, 0.88, 0.50, use_bounding_sphere=use_bounding_sphere)), color=(0.12, 0.45, 1.0), strength=3.4, radius=0.28, casts_shadows=True),
             ),
         )
     elif mode == "mountain":
-        p_sun = _pos(place_studio_light(scene, camera, azimuth_deg=48.0, elevation_deg=24.0))
+        p_sun = _pos(place_studio_light(scene, camera, azimuth_deg=48.0, elevation_deg=24.0, use_bounding_sphere=use_bounding_sphere))
         tgt_rig = LightingRig(
             ambient_color=(0.35, 0.45, 0.65),
             ambient_strength=0.25,
             lights=(Light("sun_warm", "point", position=p_sun, color=(1.0, 0.68, 0.38), strength=3.2, radius=0.22, casts_shadows=True),),
         )
     else:
-        p1 = _pos(place_studio_light(scene, camera, azimuth_deg=-52.0, elevation_deg=18.0))
-        p2 = _pos(place_studio_light(scene, camera, azimuth_deg=55.0, elevation_deg=12.0))
+        p1 = _pos(place_studio_light(scene, camera, azimuth_deg=-52.0, elevation_deg=18.0, use_bounding_sphere=use_bounding_sphere))
+        p2 = _pos(place_studio_light(scene, camera, azimuth_deg=55.0, elevation_deg=12.0, use_bounding_sphere=use_bounding_sphere))
         tgt_rig = LightingRig(
             ambient_color=(0.25, 0.27, 0.30),
             ambient_strength=0.18,

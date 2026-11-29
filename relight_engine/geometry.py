@@ -433,12 +433,73 @@ def integrate_normals_with_depth_prior(
     return np.where(valid, z_out, 0.0).astype(np.float32)
 
 
+def _compute_albedo_edge_mask(src_rgb: np.ndarray) -> np.ndarray:
+    """Detect high-contrast albedo/chromatic boundaries where normal bump must be suppressed."""
+    from scipy.ndimage import gaussian_filter
+
+    arr = np.asarray(src_rgb, dtype=np.float32)
+    gx = np.zeros(arr.shape[:2], dtype=np.float32)
+    gy = np.zeros(arr.shape[:2], dtype=np.float32)
+    dx = arr[:, 2:, :] - arr[:, :-2, :]
+    dy = arr[2:, :, :] - arr[:-2, :, :]
+    gx[:, 1:-1] = 0.5 * np.sqrt(np.sum(dx * dx, axis=-1))
+    gy[1:-1, :] = 0.5 * np.sqrt(np.sum(dy * dy, axis=-1))
+    g_mag = np.sqrt(gx * gx + gy * gy)
+    g_smooth = gaussian_filter(g_mag, sigma=1.1, mode="reflect")
+    return np.clip((g_smooth - 0.035) / 0.09, 0.0, 1.0).astype(np.float32)
+
+
+def _compute_halftone_periodicity_mask(luma: np.ndarray) -> np.ndarray:
+    """Detect regular periodic halftone dots/hatching via local 2D FFT spectral peakiness."""
+    import cv2
+    from scipy.ndimage import gaussian_filter
+
+    h, w = luma.shape
+    hp = (luma - gaussian_filter(luma, sigma=2.5, mode="reflect")).astype(np.float32)
+    tile = 32
+    if h < tile or w < tile:
+        return np.zeros((h, w), dtype=np.float32)
+
+    ny = max(1, h // tile)
+    nx = max(1, w // tile)
+    win = np.outer(np.hanning(tile), np.hanning(tile)).astype(np.float32)
+    fy = np.fft.fftfreq(tile)
+    fx = np.fft.fftfreq(tile)
+    fr2 = fy[:, None] ** 2 + fx[None, :] ** 2
+    # Periodic frequencies with period roughly 2.2 px to 12 px.
+    band_mask = (fr2 >= (1.0 / 12.0) ** 2) & (fr2 <= (1.0 / 2.2) ** 2)
+
+    grid = np.zeros((ny, nx), dtype=np.float32)
+    ys = np.linspace(0, h - tile, ny, dtype=int) if ny > 1 else np.array([0])
+    xs = np.linspace(0, w - tile, nx, dtype=int) if nx > 1 else np.array([0])
+    for iy, y0 in enumerate(ys):
+        for ix, x0 in enumerate(xs):
+            patch = hp[y0:y0 + tile, x0:x0 + tile]
+            band_rms = float(np.sqrt(np.mean(patch * patch)))
+            if band_rms < 0.015:
+                continue
+            spec = np.abs(np.fft.fft2(patch * win)) ** 2
+            vals = spec[band_mask]
+            mean_v = float(np.mean(vals))
+            if mean_v <= 1e-10:
+                continue
+            peak_ratio = float(np.max(vals)) / mean_v
+            score = np.clip((peak_ratio - 18.0) / 30.0, 0.0, 1.0) * np.clip((band_rms - 0.015) / 0.03, 0.0, 1.0)
+            grid[iy, ix] = float(score)
+
+    if ny == 1 and nx == 1:
+        return np.full((h, w), grid[0, 0], dtype=np.float32)
+    return np.clip(cv2.resize(grid, (w, h), interpolation=cv2.INTER_LINEAR), 0.0, 1.0).astype(np.float32)
+
+
 def extract_micro_normal_bump(
     normals: np.ndarray,
     rgb_srgb: np.ndarray,
     *,
     strength: float = 0.05,
     roughness: np.ndarray | None = None,
+    albedo: np.ndarray | None = None,
+    edge_halftone_suppress: bool = False,
 ) -> np.ndarray:
     """Subtly perturb macro surface normals with band-limited RGB micro-relief without over-sharpening pores/grain."""
     if strength <= 0.0:
@@ -463,6 +524,11 @@ def extract_micro_normal_bump(
     if roughness is not None:
         r = np.clip(np.asarray(roughness, dtype=np.float32), 0.0, 1.0)
         bump_w = bump_w * np.clip((r - 0.12) / 0.25, 0.10, 1.0)
+    if edge_halftone_suppress:
+        edge_src = albedo if albedo is not None else rgb
+        albedo_edge_mask = _compute_albedo_edge_mask(edge_src)
+        halftone_periodicity_mask = _compute_halftone_periodicity_mask(y)
+        bump_w = bump_w * (1.0 - albedo_edge_mask) * (1.0 - halftone_periodicity_mask)
 
     pert = np.stack([-gx * bump_w, gy * bump_w, np.zeros_like(gx)], axis=-1)
     n_out = n + pert
@@ -550,6 +616,82 @@ def prepare_geometry(
     return points, normals_out, conf_out
 
 
+def estimate_subject_bounding_sphere(
+    scene: SceneBuffers,
+    points: np.ndarray | None = None,
+    camera: CameraModel | None = None,
+) -> tuple[np.ndarray, float, bool, np.ndarray]:
+    """Estimate fixed subject/foreground bounding sphere (center_xyz, R_subject, is_landscape, fg_pts).
+
+    Independent of light placement so relative falloff and light placement share a fixed scene scale.
+    """
+    from .scene_policy import classify_scene_scale
+
+    if points is None:
+        if camera is None:
+            raise ValueError("estimate_subject_bounding_sphere requires points or camera.")
+        points = backproject_depth(scene.depth, camera)
+
+    valid = (scene.depth > 0) & np.isfinite(scene.depth)
+    if not np.any(valid):
+        return np.array([0.0, 0.0, 2.0], dtype=np.float64), 0.75, False, np.empty((0, 3), dtype=np.float32)
+
+    scale_info = classify_scene_scale(scene)
+    subj = scale_info["subject_mask"]
+    env_surf = scale_info["env_surface_mask"]
+    is_landscape = bool(scale_info["is_landscape"])
+
+    if is_landscape:
+        fg = valid & (scale_info["macro_anchor_mask"] > 0.25)
+    else:
+        fg = valid & (subj > 0.35)
+        if not np.any(fg):
+            fg = valid & (env_surf > 0.1)
+    if not np.any(fg):
+        fg = valid
+
+    fg_pts = points[fg]
+    center = np.median(fg_pts, axis=0).astype(np.float64)
+    p15 = np.percentile(fg_pts, 15, axis=0)
+    p85 = np.percentile(fg_pts, 85, axis=0)
+    half_diag = 0.5 * float(np.linalg.norm(p85 - p15))
+    radial_p90 = float(np.percentile(np.linalg.norm(fg_pts.astype(np.float64) - center[None, :], axis=1), 90))
+    r_subject = max(half_diag, radial_p90, 0.25)
+    return center, float(r_subject), is_landscape, fg_pts
+
+
+def _enforce_camera_axis_offset(
+    dir_to_light: np.ndarray,
+    min_axis_offset_deg: float,
+) -> np.ndarray:
+    """Push light direction away from the camera axis (-Z) by at least min_axis_offset_deg."""
+    min_deg = float(max(min_axis_offset_deg, 0.0))
+    if min_deg <= 0.0:
+        return dir_to_light
+    v = np.asarray(dir_to_light, dtype=np.float64)
+    v = v / max(float(np.linalg.norm(v)), 1e-8)
+    # Camera axis points toward camera: (0, 0, -1).
+    cos_axis = float(np.clip(-v[2], -1.0, 1.0))
+    ang = float(np.arccos(cos_axis))
+    min_rad = float(np.radians(min_deg))
+    if ang >= min_rad:
+        return v
+    xy = v[:2].copy()
+    xy_norm = float(np.linalg.norm(xy))
+    if xy_norm < 1e-6:
+        # Default upper-left off-axis direction when placed dead-on camera axis.
+        xy = np.array([-0.85, 0.52678], dtype=np.float64)
+        xy_norm = float(np.linalg.norm(xy))
+    xy_hat = xy / xy_norm
+    z_sign = -1.0 if v[2] <= 0.0 else 1.0
+    out = np.array([
+        xy_hat[0] * np.sin(min_rad),
+        xy_hat[1] * np.sin(min_rad),
+        z_sign * np.cos(min_rad),
+    ], dtype=np.float64)
+    return out / max(float(np.linalg.norm(out)), 1e-8)
+
+
 def place_point_light_at_uv(
     scene: SceneBuffers,
     camera: CameraModel,
@@ -558,11 +700,15 @@ def place_point_light_at_uv(
     *,
     standoff_fraction: float = 0.25,
     min_z: float = 0.45,
+    distance_scale: float = 1.6,
+    use_bounding_sphere: bool = False,
+    min_axis_offset_deg: float | None = None,
 ) -> tuple[float, float, float]:
     """Place a 3D point light in camera space aligned with normalized image coordinates (u, v).
 
-    Prevents placing the bulb behind foreground subjects when (u, v) falls on distant
-    background or sky pixels by clamping depth safely ahead of local/scene foreground depth.
+    When `use_bounding_sphere=True`, places the light in the subject's bounding sphere
+    `(C, R_subject)` using `(azimuth, elevation, r / R_subject = distance_scale)` with a
+    minimum angular offset from the camera axis.
     """
     u_c = float(np.clip(u, 0.0, 1.0))
     v_c = float(np.clip(v, 0.0, 1.0))
@@ -571,6 +717,37 @@ def place_point_light_at_uv(
     valid = (depth > 0) & np.isfinite(depth)
     if not np.any(valid):
         return (0.0, 0.0, 1.0)
+
+    if use_bounding_sphere:
+        center, r_subject, is_landscape, fg_pts = estimate_subject_bounding_sphere(scene, camera=camera)
+        px = u_c * float(max(w - 1, 1))
+        py = v_c * float(max(h - 1, 1))
+        # Project subject center to pixel coordinates so (u, v) orbits the subject itself.
+        c_z = max(float(center[2]), 1e-3)
+        c_px = float(camera.cx) + float(camera.fx) * float(center[0]) / c_z
+        c_py = float(camera.cy) - float(camera.fy) * float(center[1]) / c_z
+        du = float(np.clip((px - c_px) / max(0.5 * float(w), 1.0), -1.35, 1.35))
+        dv = float(np.clip((c_py - py) / max(0.5 * float(h), 1.0), -1.20, 1.20))
+        az = du * (0.48 * np.pi)
+        el = dv * (0.38 * np.pi)
+        dir_to_light = np.array([
+            np.sin(az) * np.cos(el),
+            np.sin(el),
+            -np.cos(az) * np.cos(el),
+        ], dtype=np.float64)
+        eff_min_deg = 18.0 if min_axis_offset_deg is None else float(min_axis_offset_deg)
+        dir_to_light = _enforce_camera_axis_offset(dir_to_light, eff_min_deg)
+        radius = (
+            max(3.0 * r_subject, 6.0) * float(max(distance_scale, 0.35))
+            if is_landscape
+            else r_subject * float(max(distance_scale, 0.35))
+        )
+        pos = center + dir_to_light * radius
+        if pos[2] < float(min_z):
+            t = (float(min_z) - float(center[2])) / min(float(dir_to_light[2]), -1e-4)
+            pos = center + dir_to_light * max(t, 0.25 * r_subject)
+            pos[2] = float(min_z)
+        return (round(float(pos[0]), 4), round(float(pos[1]), 4), round(float(pos[2]), 4))
 
     # Determine foreground-safe depth envelope excluding sky/horizon masks if present.
     from .scene_policy import detect_sky_horizon_mask
@@ -615,39 +792,52 @@ def place_studio_light(
     elevation_deg: float = 24.0,
     distance_scale: float = 1.35,
     min_z: float = 0.45,
+    use_bounding_sphere: bool = False,
+    min_axis_offset_deg: float | None = None,
 ) -> tuple[tuple[float, float, float], tuple[float, float, float]]:
     """Place an off-axis 3D studio or sky-scale light orbiting the relevant scene mass.
 
-    For studio scenes, orbits the foreground subject so subject and background walls/floors
-    react together. For macroscopic outdoor landscapes (where terrain dominates and a hiker/subject
-    occupies a small foreground fraction), anchors to the full non-sky terrain volume above peak height
-    so illumination covers valley and distant ridges cohesively instead of pooling inside the valley.
+    When `use_bounding_sphere=True`, places the light in the subject's bounding sphere
+    `(C, R_subject)` using `(azimuth_deg, elevation_deg, r / R_subject = distance_scale)`
+    with a minimum angular offset from the camera axis.
 
     Returns `(position_xyz, aim_direction_xyz)` in camera coordinates (+X right, +Y up, +Z into scene).
     """
-    from .scene_policy import classify_scene_scale
-
-    points = backproject_depth(scene.depth, camera)
     valid = (scene.depth > 0) & np.isfinite(scene.depth)
     if not np.any(valid):
         return ((-1.2, 0.8, 1.0), (0.6, -0.35, 0.71))
 
-    scale_info = classify_scene_scale(scene)
-    subj = scale_info["subject_mask"]
-    env_surf = scale_info["env_surface_mask"]
-    is_landscape = bool(scale_info["is_landscape"])
+    center, r_subject, is_landscape, fg_pts = estimate_subject_bounding_sphere(scene, camera=camera)
+    if use_bounding_sphere:
+        eff_el = max(float(elevation_deg), 26.0) if is_landscape else float(elevation_deg)
+        radius = (
+            max(3.0 * r_subject, 6.0) * float(max(distance_scale, 0.35))
+            if is_landscape
+            else r_subject * float(max(distance_scale, 0.35))
+        )
+        az = np.radians(float(azimuth_deg))
+        el = np.radians(eff_el)
+        dir_to_light = np.array([
+            np.sin(az) * np.cos(el),
+            np.sin(el),
+            -np.cos(az) * np.cos(el),
+        ], dtype=np.float64)
+        eff_min_deg = 18.0 if min_axis_offset_deg is None else float(min_axis_offset_deg)
+        dir_to_light = _enforce_camera_axis_offset(dir_to_light, eff_min_deg)
+        pos = center + dir_to_light * radius
+        if is_landscape:
+            ridge_top_y = float(np.percentile(fg_pts[:, 1], 95))
+            min_sky_y = ridge_top_y + 0.70 * max(r_subject, 0.5)
+            if pos[1] < min_sky_y:
+                pos[1] = min_sky_y
+        if pos[2] < float(min_z):
+            pos[2] = float(min_z)
+        aim = center - pos
+        aim = aim / max(float(np.linalg.norm(aim)), 1e-8)
+        pos_t = (round(float(pos[0]), 4), round(float(pos[1]), 4), round(float(pos[2]), 4))
+        aim_t = (round(float(aim[0]), 4), round(float(aim[1]), 4), round(float(aim[2]), 4))
+        return pos_t, aim_t
 
-    if is_landscape:
-        fg = valid & (scale_info["macro_anchor_mask"] > 0.25)
-    else:
-        fg = valid & (subj > 0.35)
-        if not np.any(fg):
-            fg = valid & (env_surf > 0.1)
-    if not np.any(fg):
-        fg = valid
-
-    fg_pts = points[fg]
-    center = np.median(fg_pts, axis=0).astype(np.float64)
     p15 = np.percentile(fg_pts, 15, axis=0)
     p85 = np.percentile(fg_pts, 85, axis=0)
     span = float(np.linalg.norm(p85 - p15))
@@ -756,6 +946,129 @@ def compute_screen_space_ao(
     ao_raw = 1.0 - np.clip(occ_sum / max(float(count) * 0.25, 1.0), 0.0, 0.65)
     ao_lo = np.clip(gaussian_filter(ao_raw, 1.2, mode="reflect"), 0.35, 1.0).astype(np.float32)
     out = cv2.resize(ao_lo, (w, h), interpolation=cv2.INTER_LINEAR).astype(np.float32) if scale < 0.99 else ao_lo
+    out.setflags(write=False)
+    with _GEOMETRY_CACHE_LOCK:
+        _AO_CACHE[key] = out
+        _AO_CACHE.move_to_end(key)
+        while len(_AO_CACHE) > _GEOMETRY_CACHE_MAX:
+            _AO_CACHE.popitem(last=False)
+    return out
+
+
+def compute_gtao(
+    points: np.ndarray,
+    normals: np.ndarray,
+    depth: np.ndarray,
+    *,
+    radii: tuple[int, ...] = (2, 5, 10, 18),
+) -> np.ndarray:
+    """Compute Ground-Truth Ambient Occlusion (GTAO, Jimenez 2016) over horizon slices."""
+    import cv2
+    from scipy.ndimage import gaussian_filter
+
+    h, w = depth.shape
+    key = ("gtao", _geom_digest(depth), _geom_digest(normals), tuple(radii), h, w)
+    with _GEOMETRY_CACHE_LOCK:
+        hit = _AO_CACHE.get(key)
+        if hit is not None:
+            _AO_CACHE.move_to_end(key)
+            return hit
+
+    scale = min(1.0, 384.0 / float(max(h, w)))
+    if scale < 0.99:
+        hw = max(16, int(round(h * scale)))
+        ww = max(16, int(round(w * scale)))
+        pts_w = cv2.resize(points, (ww, hw), interpolation=cv2.INTER_AREA).astype(np.float32)
+        nrm_w = cv2.resize(normals, (ww, hw), interpolation=cv2.INTER_AREA).astype(np.float32)
+        nrm_w = nrm_w / np.maximum(np.linalg.norm(nrm_w, axis=-1, keepdims=True), 1e-8)
+        dep_w = cv2.resize(depth, (ww, hw), interpolation=cv2.INTER_AREA).astype(np.float32)
+        eff_radii = tuple(max(1, int(round(r * scale))) for r in radii)
+    else:
+        hw, ww = h, w
+        pts_w = np.asarray(points, dtype=np.float32)
+        nrm_w = np.asarray(normals, dtype=np.float32)
+        dep_w = np.asarray(depth, dtype=np.float32)
+        eff_radii = radii
+
+    valid = dep_w > 0
+    if not np.any(valid):
+        out = np.ones((h, w), dtype=np.float32)
+        out.setflags(write=False)
+        return out
+
+    z_med = max(float(np.median(dep_w[valid])), 1e-3)
+    max_r = max(0.35 * z_med, 0.40)
+    view = -pts_w / np.maximum(np.linalg.norm(pts_w, axis=-1, keepdims=True), 1e-8)
+
+    # Four screen-space azimuthal slice axes covering 8 opposing horizon directions.
+    slice_axes = ((0.0, 1.0), (1.0, 0.0), (0.70710677, 0.70710677), (0.70710677, -0.70710677))
+    ao_acc = np.zeros((hw, ww), dtype=np.float32)
+    half_pi = np.float32(0.5 * np.pi)
+
+    for sy_f, sx_f in slice_axes:
+        # Image +dx -> +X, +dy -> -Y in camera coords.
+        t_raw = np.broadcast_to(np.array([sx_f, -sy_f, 0.0], dtype=np.float32), (hw, ww, 3))
+        t_dir = t_raw - np.sum(t_raw * view, axis=-1, keepdims=True) * view
+        t_dir = t_dir / np.maximum(np.linalg.norm(t_dir, axis=-1, keepdims=True), 1e-8)
+        ortho = np.cross(view, t_dir)
+        ortho = ortho / np.maximum(np.linalg.norm(ortho, axis=-1, keepdims=True), 1e-8)
+
+        n_proj = nrm_w - np.sum(nrm_w * ortho, axis=-1, keepdims=True) * ortho
+        n_proj_len = np.linalg.norm(n_proj, axis=-1).astype(np.float32)
+        n_hat = n_proj / np.maximum(n_proj_len[..., None], 1e-8)
+        gamma = np.arctan2(
+            np.sum(n_hat * t_dir, axis=-1),
+            np.sum(n_hat * view, axis=-1),
+        ).astype(np.float32)
+
+        h1_max = np.clip(half_pi + gamma, 0.0, np.pi).astype(np.float32)
+        h2_max = np.clip(half_pi - gamma, 0.0, np.pi).astype(np.float32)
+        h1 = h1_max.copy()
+        h2 = h2_max.copy()
+
+        for rad in eff_radii:
+            dy_s = int(round(sy_f * rad))
+            dx_s = int(round(sx_f * rad))
+            if dy_s == 0 and dx_s == 0:
+                continue
+            for sign, h_cur, h_lim in ((1, h1, h1_max), (-1, h2, h2_max)):
+                # np.roll(arr, -k) reads arr[i + k], so negative roll steps along +t_dir.
+                ry = -sign * dy_s
+                rx = -sign * dx_s
+                pts_n = np.roll(np.roll(pts_w, ry, axis=0), rx, axis=1)
+                val_n = np.roll(np.roll(valid, ry, axis=0), rx, axis=1).copy()
+                if ry > 0:
+                    val_n[:ry, :] = False
+                elif ry < 0:
+                    val_n[ry:, :] = False
+                if rx > 0:
+                    val_n[:, :rx] = False
+                elif rx < 0:
+                    val_n[:, rx:] = False
+                delta = pts_n - pts_w
+                dist = np.sqrt(np.maximum(np.sum(delta * delta, axis=-1), 1e-8))
+                d_hat = delta / dist[..., None]
+                cos_h = np.clip(np.sum(d_hat * view, axis=-1), -1.0, 1.0)
+                h_sample = np.arccos(cos_h).astype(np.float32)
+                falloff_w = np.clip(1.0 - (dist / max_r) ** 2, 0.0, 1.0).astype(np.float32)
+                h_eff = np.where(
+                    valid & val_n & (dist < max_r),
+                    h_lim + falloff_w * (np.minimum(h_sample, h_lim) - h_lim),
+                    h_lim,
+                )
+                if sign > 0:
+                    h1 = np.minimum(h1, h_eff)
+                else:
+                    h2 = np.minimum(h2, h_eff)
+
+        a1 = 0.25 * (-np.cos(2.0 * h1 - gamma) + np.cos(gamma) + 2.0 * h1 * np.sin(gamma))
+        a2 = 0.25 * (-np.cos(2.0 * h2 + gamma) + np.cos(gamma) - 2.0 * h2 * np.sin(gamma))
+        ao_acc += np.clip(n_proj_len * (a1 + a2), 0.0, 1.0).astype(np.float32)
+
+    ao_raw = np.clip(ao_acc / float(len(slice_axes)), 0.25, 1.0).astype(np.float32)
+    ao_lo = np.clip(gaussian_filter(ao_raw, 1.0, mode="reflect"), 0.25, 1.0).astype(np.float32)
+    out = cv2.resize(ao_lo, (w, h), interpolation=cv2.INTER_LINEAR).astype(np.float32) if scale < 0.99 else ao_lo
+    out = np.clip(np.where(depth > 0, out, 1.0), 0.25, 1.0).astype(np.float32)
     out.setflags(write=False)
     with _GEOMETRY_CACHE_LOCK:
         _AO_CACHE[key] = out

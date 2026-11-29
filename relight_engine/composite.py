@@ -6,9 +6,9 @@ import threading
 import numpy as np
 from scipy.ndimage import gaussian_filter, sobel
 from .calibration import get_skin_weight_for_scene
-from .color import srgb_to_linear, linear_to_srgb, luminance
+from .color import srgb_to_linear, linear_to_srgb, luminance, apply_tone_mapping
 from .contracts import SceneBuffers, EngineSettings, LightingRig
-from .wavelet import compose_wavelet_identity_lock
+from .wavelet import compose_wavelet_identity_lock, compose_forward_wavelet_lock
 
 _INTRINSIC_DETAIL_CACHE: OrderedDict[tuple, tuple[np.ndarray, np.ndarray]] = OrderedDict()
 _INTRINSIC_RESIDUAL_CACHE: OrderedDict[tuple, tuple[np.ndarray, np.ndarray, np.ndarray]] = OrderedDict()
@@ -189,10 +189,12 @@ def _apply_highlight_shoulder(
         newly_hot = (peak > threshold) & (peak > source_peak + 1e-6)
         scale = np.where(newly_hot, compressed / np.maximum(peak, eps), 1.0)
         scaled = relit * scale[..., None]
-        # Perceptual highlight desaturation toward neutral luminance when overlapping lights saturate.
-        luma = np.maximum(luminance(scaled), eps)[..., None]
-        desat = np.where(newly_hot, np.clip(over * 0.55, 0.0, 0.65), 0.0)[..., None]
-        return (scaled * (1.0 - desat) + luma * desat).astype(np.float32)
+        # Gentle highlight rolloff toward achromatic peak energy without crushing colored peak channels
+        # down to Rec.709 luminance (which turns saturated red/blue highlights into dim pastel pink).
+        luma = np.maximum(luminance(scaled), eps)
+        rolloff_target = np.maximum(luma, 0.85 * np.max(scaled, axis=-1))[..., None]
+        desat = np.where(newly_hot, np.clip(over * 0.06, 0.0, 0.12), 0.0)[..., None]
+        return (scaled * (1.0 - desat) + rolloff_target * desat).astype(np.float32)
     threshold, width = 0.82, 0.10
     compressed = threshold + width * (1 - np.exp(-np.maximum(peak - threshold, 0) / width))
     newly_hot = (peak > threshold) & (peak > source_peak + 1e-6)
@@ -392,20 +394,43 @@ def _apply_perceptual_color_anchor(
     dark_sens = np.clip((0.15 - y_src) / 0.12, 0.0, 0.50)
     fill_bal = float(np.clip(getattr(settings, "preserve_fill_balance", 0.0), 0.0, 1.0))
     shadow_preserve = np.clip(0.55 * real_pres + dark_sens * real_pres + 0.35 * fill_bal * (1.0 - real_pres), 0.0, 0.88)
-    # Lit saturated colors get partial perceptual brightness support from their peak channel.
-    perceptual_ratio = np.maximum(ratio, 0.55 * peak_ratio + 0.45 * ratio)
+    # When saturated colored lights illuminate bright neutral surfaces (e.g. y_src > 0.25 under pure red),
+    # Rec.709 luminance-anchored upscaling (peak_ratio + min_ratio_floor) forces peak RGB channels > 3x
+    # above 1.0 and turns diffuse gradients into flat clipped pastel plateaus. Taper peak-lift and
+    # shadow floor smoothly on bright neutral pixels under saturated lights so physical td/sd gradients hold.
+    raw_tgt = src_lin * rgb_gain
+    raw_tgt_y = np.maximum(luminance(raw_tgt), eps)
+    raw_y_ratio = np.clip(raw_tgt_y / np.maximum(y_src, eps), settings.ratio_min, settings.ratio_max)
+    t_chan_max = np.maximum(np.max(t_d, axis=-1), eps)
+    t_sat_loc = 1.0 - np.min(np.maximum(t_d, 0.0), axis=-1) / t_chan_max
+    sat_color_keep = np.clip((t_sat_loc - 0.25) / 0.55, 0.0, 1.0)
+    src_max = np.maximum(np.max(src_lin, axis=-1), eps)
+    src_sat = 1.0 - np.min(src_lin, axis=-1) / src_max
+    neutral_wall_w = np.clip((0.18 - src_sat) / 0.18, 0.0, 1.0)
+    hi_damp = np.clip((y_src - 0.22) / 0.35, 0.0, 1.0)
+    sat_neutral_hi = sat_color_keep * neutral_wall_w * hi_damp
+
+    peak_w = 0.55 * (1.0 - 0.90 * hi_damp * sat_color_keep) * (1.0 - 0.35 * hi_damp * (1.0 - sat_color_keep))
+    perceptual_ratio = np.maximum(ratio, peak_w * peak_ratio + (1.0 - peak_w) * ratio)
+    # Blend toward physical raw_y_ratio on bright neutral surfaces under saturated light to avoid 3x channel clipping.
+    perceptual_ratio = (1.0 - 0.80 * sat_neutral_hi) * perceptual_ratio + (0.80 * sat_neutral_hi) * raw_y_ratio
     if skin_w is not None:
         # Phase 1 ablation showed peak_ratio lift adds +17.4% brightness gain; keep skin ratio luminance-true.
         perceptual_ratio = ((1.0 - skin_w) * perceptual_ratio + skin_w * ratio).astype(np.float32)
     effective_ratio = np.where(
         perceptual_ratio < 1.0,
-        1.0 - (1.0 - shadow_preserve) * (1.0 - perceptual_ratio),
+        1.0 - (1.0 - shadow_preserve * (1.0 - 0.65 * sat_neutral_hi)) * (1.0 - perceptual_ratio),
         perceptual_ratio,
     )
-    # Bound log-luminance swing gracefully in real-preserving / fill-balanced mode.
+    # Bound log-luminance swing gracefully in real-preserving / fill-balanced mode while letting
+    # genuinely shadowed or saturated-red-lit mid/bright neutral surfaces follow physical channel headroom.
     log_r = np.log(np.maximum(effective_ratio, eps))
     min_ratio_floor = max(0.40 + 0.40 * real_pres + 0.16 * fill_bal, 0.25)
-    max_darken_log = float(np.log(min(min_ratio_floor, 0.92)))
+    lit_rel = np.clip(t_peak / np.maximum(s_peak, eps), 0.0, 1.0)
+    dark_protect = np.clip((0.20 - y_src) / 0.15, 0.0, 1.0)
+    eff_floor = min_ratio_floor * (0.48 + 0.52 * np.maximum(lit_rel, dark_protect)) * (1.0 - 0.65 * sat_neutral_hi)
+    eff_floor = np.maximum(eff_floor, 0.18)
+    max_darken_log = np.log(np.minimum(eff_floor, 0.92))
     effective_ratio = np.exp(np.clip(log_r, max_darken_log, np.log(settings.ratio_max))).astype(np.float32)
 
     # 2. Anchor output chromaticity to source linear chroma weighted by lit confidence and dark gate.
@@ -413,21 +438,16 @@ def _apply_perceptual_color_anchor(
     # from mutating navy -> purple or skin -> neon mask.
     y_safe = np.maximum(y_src, eps)[..., None]
     chroma_src = src_lin / y_safe
-    raw_tgt = src_lin * rgb_gain
-    raw_tgt_y = np.maximum(luminance(raw_tgt), eps)[..., None]
-    chroma_tgt = raw_tgt / raw_tgt_y
+    chroma_tgt = raw_tgt / raw_tgt_y[..., None]
 
     lit_conf = np.clip((peak_ratio - 0.15) / 0.65, 0.0, 1.0)
     dark_chroma_gate = np.clip((y_src - 0.008) / 0.05, 0.22, 1.0)
-    hi_desat = np.clip((y_src - 0.55) / 0.40, 0.0, 1.0) * 0.45
+    hi_desat = np.clip((y_src - 0.55) / 0.40, 0.0, 1.0) * (0.45 * (1.0 - 0.85 * sat_color_keep))
     c_blend_base = np.clip(c_strength * lit_conf * dark_chroma_gate * (1.0 - hi_desat) * conf_norm, 0.0, 0.85)
-    # Neutral studio walls/floors (low intrinsic saturation) accept colored light gels cleanly while
-    # saturated skin/textiles retain tighter perceptual albedo fidelity.
+    # Neutral studio walls/floors/achromatic surfaces (low intrinsic saturation) accept colored light
+    # gels cleanly instead of mixing 30%+ imaginary white into red/blue light; skin stays capped below.
     if float(getattr(settings, "environment_light_influence", 1.0)) >= 0.70 and float(settings.background_light_influence) >= 0.60:
-        src_max = np.maximum(np.max(src_lin, axis=-1), eps)
-        src_sat = 1.0 - np.min(src_lin, axis=-1) / src_max
-        neutral_wall_w = np.clip((0.18 - src_sat) / 0.18, 0.0, 1.0)
-        c_blend_base = np.clip(c_blend_base + 0.28 * c_strength * lit_conf * neutral_wall_w * conf_norm, 0.0, 0.92)
+        c_blend_base = np.clip(c_blend_base + (0.28 + 0.18 * sat_color_keep) * c_strength * lit_conf * neutral_wall_w * conf_norm, 0.0, 0.94)
     if skin_w is not None:
         chroma_cap = float(settings.skin_fidelity.chroma_blend_cap)
         c_blend_base = ((1.0 - skin_w) * c_blend_base + skin_w * np.minimum(c_blend_base, chroma_cap)).astype(np.float32)
@@ -564,14 +584,18 @@ def _finalize_protected_display_output(
     settings: EngineSettings,
     eps: float = 1e-4,
 ) -> np.ndarray:
-    """Apply display highlight rolloff only to active pixels and guarantee bit-exact protected regions."""
+    """Apply display tone mapping / highlight rolloff only to active pixels and guarantee bit-exact protected regions."""
     relit_blended = src_lin * (1.0 - mask[..., None]) + relit_lin * mask[..., None]
-    shouldered = _apply_highlight_shoulder(
-        relit_blended,
-        src_lin,
-        eps,
-        filmic=bool(settings.filmic_highlight_rolloff),
-    )
+    tm_mode = getattr(settings, "tone_mapping", "legacy")
+    if tm_mode in ("aces", "agx"):
+        shouldered = apply_tone_mapping(relit_blended, tm_mode)
+    else:
+        shouldered = _apply_highlight_shoulder(
+            relit_blended,
+            src_lin,
+            eps,
+            filmic=bool(settings.filmic_highlight_rolloff),
+        )
     # Re-blend with mask so display shoulder never perturbs partially or fully protected pixels.
     relit_safe = src_lin * (1.0 - mask[..., None]) + shouldered * mask[..., None]
     out = linear_to_srgb(relit_safe)
@@ -585,7 +609,8 @@ def compose_source_preserving(scene: SceneBuffers, source_diffuse: np.ndarray,
                               target_diffuse: np.ndarray, source_specular: np.ndarray,
                               target_specular: np.ndarray, geometry_confidence: np.ndarray,
                               settings: EngineSettings,
-                              target_rig: LightingRig | None = None) -> tuple[np.ndarray, np.ndarray]:
+                              target_rig: LightingRig | None = None,
+                              skin_w: np.ndarray | None = None) -> tuple[np.ndarray, np.ndarray]:
     """Transfer lighting in source-preserving fallback mode with multiscale highlight/shadow separation."""
     eps = 1e-4
     if (
@@ -646,6 +671,7 @@ def compose_source_preserving(scene: SceneBuffers, source_diffuse: np.ndarray,
     min_c = float(settings.min_geometry_confidence)
     conf_norm = np.clip((geometry_confidence - min_c) / 0.35, 0.0, 1.0).astype(np.float32)
 
+    skin_w_sp = skin_w if skin_w is not None else get_skin_weight_for_scene(scene, settings)
     reloc_s = float(settings.highlight_relocation_strength)
     if settings.preserve_source_lighting or not np.any(change_w > 1e-6):
         base_eff = base
@@ -657,14 +683,19 @@ def compose_source_preserving(scene: SceneBuffers, source_diffuse: np.ndarray,
         base_macro = np.exp(_filter_log_field(log_y, sigma_macro, settings, eps_guide=0.12))
         spec_thresh = np.minimum(np.maximum(base_macro * 1.35, 0.45), 0.80)
         excess = np.maximum(base - spec_thresh, 0.0)
-        base_sep = base - excess * (0.55 * change_w * conf_norm)
+        glare_damp = (
+            1.0 - float(settings.skin_fidelity.glare_suppress_damp) * skin_w_sp
+            if skin_w_sp is not None
+            else 1.0
+        )
+        base_sep = base - excess * (0.55 * change_w * conf_norm * glare_damp)
 
         if reloc_s > 0.0:
             # Tier 1D: Strongly attenuate baked specular lobes facing away from the new light.
             reloc_thresh = np.minimum(np.maximum(base_macro * 1.15, 0.32), 0.70)
             reloc_excess = np.maximum(base - reloc_thresh, 0.0)
             away_from_new = np.clip((1.05 - ratio) / 0.75, 0.0, 1.0)
-            extra_suppress = reloc_excess * (0.75 * reloc_s * away_from_new * change_w * conf_norm)
+            extra_suppress = reloc_excess * (0.75 * reloc_s * away_from_new * change_w * conf_norm * glare_damp)
             base_sep = np.maximum(base_sep - extra_suppress, eps)
 
         base_eff = base_sep
@@ -674,7 +705,6 @@ def compose_source_preserving(scene: SceneBuffers, source_diffuse: np.ndarray,
         gain_over = np.maximum(rgb_gain - 1.0, 0.0)
         rgb_gain_eff = rgb_gain - gain_over * (0.55 * white_hi[..., None])
 
-    skin_w_sp = get_skin_weight_for_scene(scene, settings)
     ratio, rgb_gain_eff = _apply_perceptual_color_anchor(
         src,
         y,
@@ -694,17 +724,25 @@ def compose_source_preserving(scene: SceneBuffers, source_diffuse: np.ndarray,
     tinted = src * (y_sep / y)[..., None] * rgb_gain_eff
     eff_y = np.maximum(luminance(tinted), eps)
     base_ratio = eff_y / np.maximum(y_sep, eps)
-    if abs(float(settings.detail_power) - 1.0) < 1e-6:
+    if abs(float(settings.detail_power) - 1.0) < 1e-6 and skin_w_sp is None:
         y_relit = np.maximum(y_sep * base_ratio, eps)
     else:
+        br_clip = np.clip(base_ratio, settings.ratio_min, settings.ratio_max)
+        detail_scale_r = np.power(br_clip, settings.detail_power)
+        if skin_w_sp is not None:
+            # Avoid inflating fine skin detail when target brightening exceeds source luminance.
+            no_inflate = np.where(br_clip > 1.0, 1.0, detail_scale_r)
+            detail_scale_r = (1.0 - skin_w_sp) * detail_scale_r + skin_w_sp * no_inflate
         y_relit = np.maximum(
-            base_eff * base_ratio + detail * np.power(np.clip(base_ratio, settings.ratio_min, settings.ratio_max), settings.detail_power),
+            base_eff * base_ratio + detail * detail_scale_r,
             eps,
         )
     relit = tinted * (y_relit / eff_y)[..., None]
     relit *= settings.output_exposure
 
     spec_delta = np.maximum(t_s_in - source_specular, 0.0) * conf_norm[..., None]
+    if skin_w_sp is not None:
+        spec_delta = spec_delta * np.clip(1.0 - skin_w_sp[..., None], 0.0, 1.0)
     relit = _apply_regional_protection_and_sheen(
         scene,
         src,
@@ -954,6 +992,7 @@ def _compose_intrinsic_output(
     source_diffuse: np.ndarray | None = None,
     source_specular: np.ndarray | None = None,
     target_rig: LightingRig | None = None,
+    skin_w: np.ndarray | None = None,
 ) -> tuple[np.ndarray, np.ndarray]:
     """Source-anchored intrinsic compositing core used by both compose_intrinsic() and RelightSession.
 
@@ -1014,7 +1053,7 @@ def _compose_intrinsic_output(
 
     ratio, rgb_gain = _soft_knee_bright_ratio(ratio, rgb_gain, y_src, eps=eps)
 
-    skin_w = get_skin_weight_for_scene(scene, settings)
+    skin_w = skin_w if skin_w is not None else get_skin_weight_for_scene(scene, settings)
     change_w = np.ones(scene.shape, dtype=np.float32)
     if os.environ.get("RELIGHT_ABLATE_NO_CHROMA_ANCHOR") != "1":
         ratio, rgb_gain = _apply_perceptual_color_anchor(
@@ -1060,7 +1099,7 @@ def _compose_intrinsic_output(
         removed_glare = glare_frac * src
         if skin_w is not None:
             # Reduce glare stripping on skin so natural highlights stay intact while responding to new light.
-            removed_glare = removed_glare * (1.0 - 0.70 * skin_w[..., None])
+            removed_glare = removed_glare * (1.0 - float(settings.skin_fidelity.glare_suppress_damp) * skin_w[..., None])
         src_diff_anchor = np.maximum(src - removed_glare, eps)
         # Avoid double-subtracting glare already accounted for by residual separation.
         spec_src_eff = np.maximum(src_spec_in - removed_glare, 0.0)
@@ -1068,10 +1107,19 @@ def _compose_intrinsic_output(
         sat_ambig = np.clip((np.max(src, axis=-1) - 0.88) / 0.12, 0.0, 1.0).astype(np.float32)
         decomp_conf = geom_conf_w * (1.0 - 0.50 * sat_ambig)
         lobe_keep = lobe_scale * decomp_conf + np.clip(t_y / 0.50, 0.25, 1.0) * (1.0 - decomp_conf)
+        metal_local = (
+            np.clip((np.asarray(scene.metalness, dtype=np.float32) - 0.30) / 0.55, 0.0, 1.0)
+            if scene.metalness is not None
+            else np.zeros(scene.shape, dtype=np.float32)
+        )
         if lossless_detail:
-            lobe_keep = np.maximum(lobe_keep, 0.72)
+            # Preserve unlit micro-glare on dielectrics, while allowing confident conductors (`metal_local`)
+            # with highlight relocation to dim old unlit specular streaks cleanly.
+            min_lobe = 0.72 * (1.0 - 0.65 * metal_local * np.clip(float(settings.highlight_relocation_strength), 0.0, 1.0))
+            lobe_keep = np.maximum(lobe_keep, min_lobe)
         t_peak = np.maximum(np.max(t_pos, axis=-1, keepdims=True), eps)
-        glare_tint = 0.25 + 0.75 * (t_pos / t_peak)
+        neutral_keep = 0.25 - 0.13 * metal_local[..., None]
+        glare_tint = neutral_keep + (1.0 - neutral_keep) * (t_pos / t_peak)
         relit_base = src_diff_anchor * rgb_gain_safe + removed_glare * (lobe_keep[..., None] * glare_tint)
     else:
         spec_src_eff = src_spec_in
@@ -1101,6 +1149,20 @@ def _compose_intrinsic_output(
         if scene.metalness is not None
         else np.zeros((*scene.shape, 1), dtype=np.float32)
     )
+    if bool(getattr(settings, "dark_trough_recovery", False)) and not settings.preserve_source_lighting:
+        # Recover genuinely black-clipped shadowed dielectric troughs (`y_src < 0.004` while intrinsic `albedo`
+        # is confidently non-black `> 0.30`) when the target light strongly illuminates them; leaves faces,
+        # eyebrows, nostrils, dark cloth, and chrome mirror troughs completely untouched.
+        albedo_y = np.maximum(luminance(albedo_corr), eps)
+        implied_sh = y_src / albedo_y
+        trough_dark = np.clip((0.0045 - y_src) / 0.0030, 0.0, 1.0) * np.clip((0.025 - implied_sh) / 0.020, 0.0, 1.0)
+        has_albedo = np.clip((albedo_y - 0.28) / 0.22, 0.0, 1.0)
+        lit_gain = np.clip((t_y / np.maximum(implied_sh, 1e-4) - 4.0) / 8.0, 0.0, 1.0) * np.clip((t_y - 0.15) / 0.25, 0.0, 1.0)
+        non_skin_trough = (1.0 - np.clip(skin_w, 0.0, 1.0)) if skin_w is not None else 1.0
+        trough_rec_w = (trough_dark * has_albedo * lit_gain * (1.0 - metal_w[..., 0]) * geom_conf_w * non_skin_trough)[..., None].astype(np.float32)
+        if np.any(trough_rec_w > 1e-4):
+            fwd_trough = np.maximum(albedo_corr * t_pos, 0.0)
+            relit_base = (relit_base * (1.0 - trough_rec_w) + fwd_trough * trough_rec_w).astype(np.float32)
     if np.any(metal_w > 0.05):
         # Preserve deep mirror troughs on dark reflective conductors while letting reflection probes illuminate curved flanks.
         trough_keep = np.clip((0.12 - y_src) / 0.10, 0.0, 1.0)[..., None] * metal_w
@@ -1162,6 +1224,7 @@ def compose_intrinsic(
     source_diffuse: np.ndarray | None = None,
     source_specular: np.ndarray | None = None,
     target_rig: LightingRig | None = None,
+    skin_w: np.ndarray | None = None,
 ) -> tuple[np.ndarray, np.ndarray]:
     """Re-render from estimated albedo + target shading while locking source high-frequency detail."""
     if scene.albedo is None:
@@ -1182,6 +1245,7 @@ def compose_intrinsic(
         source_diffuse=source_diffuse,
         source_specular=source_specular,
         target_rig=target_rig,
+        skin_w=skin_w,
     )
 
 
@@ -1222,3 +1286,170 @@ def compose_hybrid_neural(
 
     mask = _active_blend_mask(scene, geometry_confidence, settings)
     return _finalize_protected_display_output(scene, relit, src, mask, settings, eps=eps)
+
+
+def _clean_forward_albedo(
+    scene: SceneBuffers,
+    src_lin: np.ndarray,
+    albedo_lin: np.ndarray,
+    residual_layers: tuple[np.ndarray, np.ndarray, np.ndarray] | None,
+    settings: EngineSettings,
+    eps: float = 1e-4,
+) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+    """De-lit albedo cleanup for forward rendering: glare suppression and albedo-normalized micro-texture recovery.
+
+    Returns (a_clean, albedo_grad, shading_grad).
+    """
+    a_lin = np.clip(np.asarray(albedo_lin, dtype=np.float32), eps, 1.0)
+    y_alb = np.maximum(luminance(a_lin), eps)
+    y_src = np.maximum(luminance(src_lin), eps)
+
+    # 1. Specular mask from non_diffuse_residual + clipped highlights
+    spec_mask = np.clip((np.max(src_lin, axis=-1) - 0.85) / 0.14, 0.0, 1.0).astype(np.float32)
+    if scene.non_diffuse_residual is not None:
+        res_pos = np.maximum(np.asarray(scene.non_diffuse_residual, dtype=np.float32), 0.0)
+        if residual_layers is not None:
+            res_lobe = residual_layers[2]
+            res_e = np.maximum(luminance(res_pos), luminance(res_lobe))
+        else:
+            res_e = luminance(res_pos)
+        res_spec = np.clip(res_e / np.maximum(y_alb * 0.55 + res_e, 0.08), 0.0, 1.0)
+        spec_mask = np.maximum(spec_mask, res_spec).astype(np.float32)
+
+    # Suppress bleached specular contamination in albedo toward neighborhood non-specular albedo
+    spec_supp = float(np.clip(getattr(settings, "forward_spec_suppress", 0.75), 0.0, 1.0))
+    if spec_supp > 0.0 and np.any(spec_mask > 0.05):
+        w_valid = np.maximum(1.0 - spec_mask, 0.05).astype(np.float32)
+        w_blur = np.maximum(gaussian_filter(w_valid, 4.5, mode="reflect"), 1e-4)
+        a_nbr = np.stack([
+            gaussian_filter(a_lin[..., c] * w_valid, 4.5, mode="reflect") / w_blur
+            for c in range(3)
+        ], axis=-1).astype(np.float32)
+        # Only pull upward specular spikes back down toward surrounding albedo
+        pull_w = (spec_mask * spec_supp)[..., None] * (a_lin > a_nbr).astype(np.float32)
+        a_lin = np.clip(a_lin * (1.0 - pull_w) + a_nbr * pull_w, eps, 1.0).astype(np.float32)
+        y_alb = np.maximum(luminance(a_lin), eps)
+
+    # 2. Source shadow boundary mask & gradient fields
+    if scene.source_shading is not None:
+        sh = scene.source_shading if scene.source_shading.ndim == 2 else luminance(scene.source_shading)
+        log_sh = gaussian_filter(np.log(np.maximum(sh, eps)).astype(np.float32), 2.0, mode="reflect")
+        g_sh = np.hypot(sobel(log_sh, axis=1, mode="reflect") / 8.0, sobel(log_sh, axis=0, mode="reflect") / 8.0).astype(np.float32)
+        shadow_boundary_mask = np.clip((g_sh - 0.03) / 0.08, 0.0, 1.0).astype(np.float32)
+    else:
+        g_sh = np.zeros(scene.shape, dtype=np.float32)
+        shadow_boundary_mask = np.zeros(scene.shape, dtype=np.float32)
+
+    log_alb = np.log(y_alb).astype(np.float32)
+    g_alb = np.hypot(sobel(log_alb, axis=1, mode="reflect") / 8.0, sobel(log_alb, axis=0, mode="reflect") / 8.0).astype(np.float32)
+
+    # 3. Micro-texture recovery in albedo-normalized space gated by (1 - spec_mask) * (1 - shadow_boundary_mask)
+    det_gain = float(np.clip(getattr(settings, "forward_albedo_detail_gain", 0.65), 0.0, 1.0))
+    if det_gain > 0.0:
+        log_src = np.log(y_src).astype(np.float32)
+        hp_src = log_src - gaussian_filter(log_src, 1.6, mode="reflect")
+        hp_alb = log_alb - gaussian_filter(log_alb, 1.6, mode="reflect")
+        # Gate off near-black sensor noise and clipped highlights so dark troughs keep clean A_clean
+        luma_gate = (
+            np.clip((y_src - 0.015) / 0.05, 0.0, 1.0)
+            * np.clip((0.90 - y_src) / 0.12, 0.0, 1.0)
+        ).astype(np.float32)
+        clean_gate = np.clip(1.0 - spec_mask, 0.0, 1.0) * np.clip(1.0 - shadow_boundary_mask, 0.0, 1.0) * luma_gate
+        rec_delta = np.clip((hp_src - hp_alb) * (det_gain * clean_gate), -0.35, 0.35)
+        a_lin = np.clip(a_lin * np.exp(rec_delta)[..., None], eps, 1.0).astype(np.float32)
+        log_alb_c = np.log(np.maximum(luminance(a_lin), eps)).astype(np.float32)
+        g_alb = np.hypot(sobel(log_alb_c, axis=1, mode="reflect") / 8.0, sobel(log_alb_c, axis=0, mode="reflect") / 8.0).astype(np.float32)
+
+    return a_lin, g_alb, g_sh
+
+
+def compose_forward(
+    scene: SceneBuffers,
+    target_diffuse: np.ndarray,
+    target_specular: np.ndarray,
+    geometry_confidence: np.ndarray,
+    settings: EngineSettings,
+    *,
+    shadow_visibility: np.ndarray | None = None,
+    source_diffuse: np.ndarray | None = None,
+    transmission_radiance: np.ndarray | None = None,
+    target_rig: LightingRig | None = None,
+    skin_w: np.ndarray | None = None,
+) -> tuple[np.ndarray, np.ndarray]:
+    """Experimental Phase 5 forward rendering compositor: L = A_clean * E_total + L_spec + L_trans.
+
+    Bypasses multiplicative ratio guards, uses optional fine-band gradient-gated wavelet lock
+    (bands 0-1 only), optional post-render `forward_real_blend_weight`, and calibrated tone mapping.
+    """
+    if scene.albedo is None:
+        raise ValueError("compose_forward requires scene.albedo.")
+    eps = 1e-4
+    src = srgb_to_linear(scene.rgb_srgb)
+    alb_lin = np.clip(srgb_to_linear(scene.albedo), eps, 1.0)
+    residual_layers = _get_or_compute_intrinsic_residual(scene, settings, eps=eps)
+
+    if bool(getattr(settings, "forward_albedo_cleanup", True)):
+        a_clean, g_alb, g_sh = _clean_forward_albedo(scene, src, alb_lin, residual_layers, settings, eps=eps)
+    else:
+        a_clean = alb_lin
+        log_a = np.log(np.maximum(luminance(a_clean), eps)).astype(np.float32)
+        g_alb = np.hypot(sobel(log_a, axis=1, mode="reflect") / 8.0, sobel(log_a, axis=0, mode="reflect") / 8.0).astype(np.float32)
+        if scene.source_shading is not None:
+            sh = scene.source_shading if scene.source_shading.ndim == 2 else luminance(scene.source_shading)
+            log_sh = gaussian_filter(np.log(np.maximum(sh, eps)).astype(np.float32), 2.0, mode="reflect")
+            g_sh = np.hypot(sobel(log_sh, axis=1, mode="reflect") / 8.0, sobel(log_sh, axis=0, mode="reflect") / 8.0).astype(np.float32)
+        else:
+            g_sh = np.zeros(scene.shape, dtype=np.float32)
+
+    s_d_ref = np.maximum(source_diffuse, eps) if source_diffuse is not None else np.maximum(target_diffuse, eps)
+    t_pos, t_spec_eff = _attenuate_background_lighting(
+        scene,
+        target_diffuse,
+        target_specular,
+        settings,
+        source_diffuse=s_d_ref,
+        albedo_lin=a_clean,
+        src_lin=src,
+        eps=eps,
+    )
+    t_pos = np.maximum(t_pos, 0.0)
+    t_spec_pos = np.maximum(t_spec_eff, 0.0) * max(float(settings.specular_scale), 0.0)
+    trans = np.maximum(np.asarray(transmission_radiance, dtype=np.float32), 0.0) if transmission_radiance is not None else 0.0
+
+    relit = (a_clean * t_pos + t_spec_pos + trans).astype(np.float32) * float(settings.output_exposure)
+    relit = _apply_aerial_perspective(relit, scene, target_rig, settings)
+
+    sw = skin_w if skin_w is not None else get_skin_weight_for_scene(scene, settings)
+    if bool(getattr(settings, "forward_wavelet_lock", True)) and settings.detail_preservation_mode == "wavelet":
+        new_spec_mask = np.clip(luminance(t_spec_pos) / np.maximum(luminance(relit), 0.05), 0.0, 1.0).astype(np.float32)
+        if shadow_visibility is not None:
+            vis_f = np.clip(np.asarray(shadow_visibility, dtype=np.float32), 0.0, 1.0)
+            g_vis = np.hypot(sobel(vis_f, axis=1, mode="reflect") / 8.0, sobel(vis_f, axis=0, mode="reflect") / 8.0)
+            new_shad_edge = np.clip(g_vis / 0.15, 0.0, 1.0).astype(np.float32)
+        else:
+            new_shad_edge = np.zeros(scene.shape, dtype=np.float32)
+        sw_wave = sw if (sw is not None and bool(getattr(settings, "forward_skin_detail_damp", True))) else None
+        relit = compose_forward_wavelet_lock(
+            src,
+            relit,
+            albedo_grad=g_alb,
+            shading_grad=g_sh,
+            new_specular_mask=new_spec_mask,
+            new_shadow_edge_mask=new_shad_edge,
+            levels=settings.wavelet_levels,
+            detail_lock_strength=settings.detail_lock_strength,
+            organic_skin_mask=sw_wave,
+            skin_detail_exponent=float(settings.skin_fidelity.detail_exponent),
+            skin_detail_floor=float(settings.skin_fidelity.detail_floor),
+            eps=eps,
+        )
+
+    # Step 6: optional post-render real-image blend (strictly outside shading math)
+    w_real = float(np.clip(getattr(settings, "forward_real_blend_weight", 0.0), 0.0, 1.0))
+    if w_real > 0.0:
+        relit = ((1.0 - w_real) * relit + w_real * src).astype(np.float32)
+
+    mask = _active_blend_mask(scene, geometry_confidence, settings)
+    out = _finalize_protected_display_output(scene, relit, src, mask, settings, eps=eps)
+    ratio_est = np.clip(luminance(t_pos) / np.maximum(luminance(s_d_ref), eps), settings.ratio_min, settings.ratio_max).astype(np.float32)
+    return out, ratio_est

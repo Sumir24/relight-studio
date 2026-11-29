@@ -6,11 +6,14 @@ import numpy as np
 
 DepthKind = Literal['metric', 'relative']
 LightKind = Literal['directional', 'point', 'area', 'spot']
-RendererMode = Literal['auto', 'ratio', 'intrinsic', 'hybrid_neural']
+RendererMode = Literal['auto', 'ratio', 'intrinsic', 'forward', 'hybrid_neural']
+ToneMappingMode = Literal['legacy', 'aces', 'agx']
 DetailPreservationMode = Literal['baseline', 'f3', 'wavelet']
 RenderQualityMode = Literal['standard', 'preview', 'final']
 RelightOperation = Literal['replace', 'add']
 IntensityMode = Literal['artistic', 'physical']
+ShadowMarcherMode = Literal['legacy', 'hiz']
+AoMode = Literal['legacy', 'gtao']
 
 SCENE_SCHEMA_VERSION = '2.0'
 SUPPORTED_SCENE_SCHEMA_VERSIONS = ('1.0', '1.1', '2.0')
@@ -367,24 +370,35 @@ class SkinFidelityParams:
     ratio_ceiling: float = 1.25
     bounce_k: float = 0.55
     wrap_damp: float = 0.0  # dropped per Phase 1 ablation (0.0% share)
-    detail_exponent: float = 0.75
+    detail_exponent: float = 0.875
     detail_floor: float = 0.82
     chroma_blend_cap: float = 0.60
+    glare_suppress_damp: float = 0.70
     min_skin_confidence: float = 0.35
+    fill_subsurface: float = 0.30
+    fill_roughness: float = 0.54
+    fill_metalness: float = 0.0
+    fill_specular_level: float = 0.035
 
     def validate(self) -> None:
         if not isinstance(self.enabled, bool):
             raise ValueError('skin_fidelity.enabled must be a boolean.')
         for fname in (
             'floor_k', 'shoulder_start', 'ratio_ceiling', 'bounce_k', 'wrap_damp',
-            'detail_exponent', 'detail_floor', 'chroma_blend_cap', 'min_skin_confidence',
+            'detail_exponent', 'detail_floor', 'chroma_blend_cap', 'glare_suppress_damp',
+            'min_skin_confidence', 'fill_subsurface', 'fill_roughness', 'fill_metalness',
+            'fill_specular_level',
         ):
             _finite_scalar(f'skin_fidelity.{fname}', getattr(self, fname))
         if not (0.0 <= self.floor_k <= 2.0):
             raise ValueError('skin_fidelity.floor_k must be in [0, 2].')
         if not (0.5 <= self.shoulder_start <= self.ratio_ceiling <= 4.0):
             raise ValueError('skin_fidelity.shoulder_start and ratio_ceiling must satisfy 0.5 <= shoulder_start <= ratio_ceiling <= 4.0.')
-        for unit in ('bounce_k', 'wrap_damp', 'detail_floor', 'chroma_blend_cap', 'min_skin_confidence'):
+        for unit in (
+            'bounce_k', 'wrap_damp', 'detail_floor', 'chroma_blend_cap', 'glare_suppress_damp',
+            'min_skin_confidence', 'fill_subsurface', 'fill_roughness', 'fill_metalness',
+            'fill_specular_level',
+        ):
             if not (0.0 <= getattr(self, unit) <= 1.0):
                 raise ValueError(f'skin_fidelity.{unit} must be in [0, 1].')
         if not (0.0 <= self.detail_exponent <= 2.0):
@@ -452,6 +466,40 @@ class EngineSettings:
     area_shadow_samples: int = 1
     virtual_studio_reflection: bool = False
     auto_conductor_calibration: bool = False
+    physical_bounce: bool = False
+    fixed_subject_falloff: bool = False
+    bounding_sphere_light_placement: bool = False
+    min_light_axis_offset_deg: float = 18.0
+    micro_bump_edge_halftone_suppress: bool = False
+    area_light_min_samples: int = 0
+    area_light_jitter: bool = False
+    disparity_inversion_depth: bool = False
+    confidence_gated_shadow_floors: bool = False
+    shadow_marcher: ShadowMarcherMode = 'legacy'
+    shadow_hiz_steps: int = 96
+    shadow_contact_pass: bool = False
+    shadow_pcss_projected: bool = False
+    ao_mode: AoMode = 'legacy'
+    bounce_visibility: bool = False
+    tone_mapping: ToneMappingMode = 'legacy'
+    forward_albedo_cleanup: bool = True
+    forward_wavelet_lock: bool = True
+    forward_spec_suppress: float = 0.75
+    forward_albedo_detail_gain: float = 0.65
+    forward_real_blend_weight: float = 0.0
+    forward_skin_detail_damp: bool = True
+    textured_conductor_calibration: bool = False
+    ssss_enabled: bool = False
+    ssss_width_scale: float = 1.0
+    ssss_transmission: bool = False
+    ssss_transmission_strength: float = 0.35
+    ssr_enabled: bool = False
+    ssr_strength: float = 0.65
+    ssr_steps: int = 32
+    burley_diffuse: bool = False
+    kulla_conty_multiscatter: bool = False
+    specular_aa: bool = False
+    dark_trough_recovery: bool = False
     skin_fidelity: SkinFidelityParams = field(default_factory=SkinFidelityParams)
 
     @classmethod
@@ -476,11 +524,29 @@ class EngineSettings:
             'shadow_width_aware': True,
             'normal_depth_fusion': True,
             'clean_depth_skirt': True,
-            'micro_normal_bump': 0.03,
+            'micro_normal_bump': 0.0,
+            'micro_bump_edge_halftone_suppress': True,
             'area_shadow_samples': 2,
+            'area_light_min_samples': 8,
+            'area_light_jitter': True,
             'virtual_studio_reflection': True,
             'auto_conductor_calibration': True,
-            'skin_fidelity': SkinFidelityParams(enabled=True),
+            'textured_conductor_calibration': True,
+            'fixed_subject_falloff': True,
+            'bounding_sphere_light_placement': True,
+            'confidence_gated_shadow_floors': True,
+            'shadow_marcher': 'hiz',
+            'shadow_hiz_steps': 96,
+            'shadow_contact_pass': True,
+            'shadow_pcss_projected': True,
+            'ao_mode': 'gtao',
+            'ssss_enabled': True,
+            'ssss_transmission': True,
+            'burley_diffuse': True,
+            'kulla_conty_multiscatter': True,
+            'specular_aa': True,
+            'dark_trough_recovery': True,
+            'skin_fidelity': SkinFidelityParams(enabled=True, detail_exponent=0.875),
         }
         defaults.update(overrides)
         settings = cls(**defaults)
@@ -522,11 +588,32 @@ class EngineSettings:
             'lossless_ratio_detail': True,
             'normal_depth_fusion': True,
             'clean_depth_skirt': True,
-            'micro_normal_bump': 0.05,
+            'micro_normal_bump': 0.0,
+            'micro_bump_edge_halftone_suppress': True,
             'area_shadow_samples': 4,
+            'area_light_min_samples': 16,
+            'area_light_jitter': True,
             'virtual_studio_reflection': True,
             'auto_conductor_calibration': True,
-            'skin_fidelity': SkinFidelityParams(enabled=True),
+            'textured_conductor_calibration': True,
+            'physical_bounce': True,
+            'fixed_subject_falloff': True,
+            'bounding_sphere_light_placement': True,
+            'confidence_gated_shadow_floors': True,
+            'shadow_marcher': 'hiz',
+            'shadow_hiz_steps': 96,
+            'shadow_contact_pass': True,
+            'shadow_pcss_projected': True,
+            'ao_mode': 'gtao',
+            'bounce_visibility': True,
+            'ssss_enabled': True,
+            'ssss_transmission': True,
+            'ssr_enabled': True,
+            'burley_diffuse': True,
+            'kulla_conty_multiscatter': True,
+            'specular_aa': True,
+            'dark_trough_recovery': True,
+            'skin_fidelity': SkinFidelityParams(enabled=True, detail_exponent=0.875),
         }
         defaults.update(overrides)
         settings = cls(**defaults)
@@ -580,6 +667,13 @@ class EngineSettings:
             raise ValueError('shadow_adaptive_sampling must be a boolean.')
         if not isinstance(self.shadow_smooth_passes, int) or self.shadow_smooth_passes < 1:
             raise ValueError('shadow_smooth_passes must be an integer >= 1.')
+        if not isinstance(self.ssr_steps, int) or self.ssr_steps < 4:
+            raise ValueError('ssr_steps must be an integer >= 4.')
+        _finite_scalar('ssss_width_scale', self.ssss_width_scale)
+        _finite_scalar('ssss_transmission_strength', self.ssss_transmission_strength)
+        _finite_scalar('ssr_strength', self.ssr_strength)
+        if self.ssss_width_scale < 0.0 or self.ssss_transmission_strength < 0.0 or self.ssr_strength < 0.0:
+            raise ValueError('ssss and ssr strengths/scales must be non-negative.')
         if self.quality_mode not in ('standard', 'preview', 'final'):
             raise ValueError("quality_mode must be 'standard', 'preview', or 'final'.")
         if self.preview_max_side is not None:
@@ -591,8 +685,10 @@ class EngineSettings:
             raise ValueError('min_geometry_confidence must be in [0,1].')
         if not isinstance(self.edge_aware_base, bool):
             raise ValueError('edge_aware_base must be a boolean.')
-        if self.renderer_mode not in ('auto', 'ratio', 'intrinsic', 'hybrid_neural'):
-            raise ValueError("renderer_mode must be 'auto', 'ratio', 'intrinsic', or 'hybrid_neural'.")
+        if self.renderer_mode not in ('auto', 'ratio', 'intrinsic', 'forward', 'hybrid_neural'):
+            raise ValueError("renderer_mode must be 'auto', 'ratio', 'intrinsic', 'forward', or 'hybrid_neural'.")
+        if self.tone_mapping not in ('legacy', 'aces', 'agx'):
+            raise ValueError("tone_mapping must be 'legacy', 'aces', or 'agx'.")
         if self.detail_preservation_mode not in ('baseline', 'f3', 'wavelet'):
             raise ValueError("detail_preservation_mode must be 'baseline', 'f3', or 'wavelet'.")
         if not 0.0 <= self.detail_lock_strength <= 1.0:
@@ -633,6 +729,9 @@ class EngineSettings:
             ('indirect_specular_strength', self.indirect_specular_strength),
             ('preserve_fill_balance', self.preserve_fill_balance),
             ('micro_normal_bump', self.micro_normal_bump),
+            ('forward_spec_suppress', self.forward_spec_suppress),
+            ('forward_albedo_detail_gain', self.forward_albedo_detail_gain),
+            ('forward_real_blend_weight', self.forward_real_blend_weight),
         ):
             if not 0.0 <= unit_val <= 1.0:
                 raise ValueError(f'{unit_name} must be in [0,1].')
@@ -647,6 +746,17 @@ class EngineSettings:
             raise ValueError('wavelet_levels must be an integer in [1, 6].')
         if not isinstance(self.area_shadow_samples, int) or not (1 <= self.area_shadow_samples <= 16):
             raise ValueError('area_shadow_samples must be an integer in [1, 16].')
+        _finite_scalar('min_light_axis_offset_deg', self.min_light_axis_offset_deg)
+        if not (0.0 <= self.min_light_axis_offset_deg <= 89.0):
+            raise ValueError('min_light_axis_offset_deg must be in [0, 89].')
+        if not isinstance(self.area_light_min_samples, int) or not (0 <= self.area_light_min_samples <= 64):
+            raise ValueError('area_light_min_samples must be an integer in [0, 64].')
+        if self.shadow_marcher not in ('legacy', 'hiz'):
+            raise ValueError("shadow_marcher must be 'legacy' or 'hiz'.")
+        if not isinstance(self.shadow_hiz_steps, int) or not (32 <= self.shadow_hiz_steps <= 256):
+            raise ValueError('shadow_hiz_steps must be an integer in [32, 256].')
+        if self.ao_mode not in ('legacy', 'gtao'):
+            raise ValueError("ao_mode must be 'legacy' or 'gtao'.")
         for bname, bval in (
             ('protect_sky', self.protect_sky),
             ('shadow_width_aware', self.shadow_width_aware),
@@ -658,6 +768,19 @@ class EngineSettings:
             ('clean_depth_skirt', self.clean_depth_skirt),
             ('virtual_studio_reflection', self.virtual_studio_reflection),
             ('auto_conductor_calibration', self.auto_conductor_calibration),
+            ('physical_bounce', self.physical_bounce),
+            ('fixed_subject_falloff', self.fixed_subject_falloff),
+            ('bounding_sphere_light_placement', self.bounding_sphere_light_placement),
+            ('micro_bump_edge_halftone_suppress', self.micro_bump_edge_halftone_suppress),
+            ('area_light_jitter', self.area_light_jitter),
+            ('disparity_inversion_depth', self.disparity_inversion_depth),
+            ('confidence_gated_shadow_floors', self.confidence_gated_shadow_floors),
+            ('shadow_contact_pass', self.shadow_contact_pass),
+            ('shadow_pcss_projected', self.shadow_pcss_projected),
+            ('bounce_visibility', self.bounce_visibility),
+            ('forward_albedo_cleanup', self.forward_albedo_cleanup),
+            ('forward_wavelet_lock', self.forward_wavelet_lock),
+            ('forward_skin_detail_damp', self.forward_skin_detail_damp),
         ):
             if not isinstance(bval, bool):
                 raise ValueError(f'{bname} must be a boolean.')

@@ -13,12 +13,52 @@ class DepthPrediction:
     metadata: dict = field(default_factory=dict)
 
 
-def normalize_relative_depth(raw_score: np.ndarray, *, near_is_high: bool,
-                             near_value: float = 1.0, far_value: float = 5.0) -> np.ndarray:
+def estimate_depth_bounds_from_disparity(
+    d_norm: np.ndarray,
+    *,
+    hfov_deg: float = 55.0,
+    subject_mask: np.ndarray | None = None,
+) -> tuple[float, float]:
+    """Estimate per-scene [Z_near, Z_far] bounds from camera FOV and foreground/background separation."""
+    dn = np.asarray(d_norm, dtype=np.float32)
+    fov = float(np.clip(hfov_deg, 20.0, 120.0))
+    tan_half = float(np.tan(np.radians(0.5 * fov)))
+    z_near = float(np.clip(1.0 / max(tan_half * 1.4, 0.35), 0.75, 2.2))
+
+    if subject_mask is not None and np.any(subject_mask > 0.5) and np.any(subject_mask <= 0.5):
+        fg_vals = dn[subject_mask > 0.5]
+        bg_vals = dn[subject_mask <= 0.5]
+        disp_fg = float(np.quantile(fg_vals, 0.85))
+        disp_bg = float(np.quantile(bg_vals, 0.15))
+    else:
+        disp_bg, disp_fg = [float(v) for v in np.quantile(dn, [0.10, 0.90])]
+
+    sep = float(np.clip(disp_fg - disp_bg, 0.08, 0.90))
+    fov_term = 0.6 + 0.4 * (0.52 / max(tan_half, 0.25))
+    depth_ratio = float(np.clip(1.8 + 4.2 * sep * fov_term, 2.0, 9.0))
+    z_far = z_near * depth_ratio
+    return (float(z_near), float(z_far))
+
+
+def normalize_relative_depth(
+    raw_score: np.ndarray,
+    *,
+    near_is_high: bool,
+    near_value: float = 1.0,
+    far_value: float = 5.0,
+    use_disparity_inversion: bool = False,
+    hfov_deg: float = 55.0,
+    subject_mask: np.ndarray | None = None,
+    auto_depth_bounds: bool = False,
+) -> np.ndarray:
     """Convert a relative model score into positive camera-Z-like units.
 
     The returned numbers are normalized relative units, not metres. `near_is_high`
     must be selected only after checking the exact checkpoint's output polarity.
+
+    When `use_disparity_inversion=True`, treats normalized nearness `d_norm` as
+    inverse-depth disparity and recovers `Z = 1 / (a * d_norm + b)` with
+    `b = 1 / Z_far`, `a = 1 / Z_near - 1 / Z_far`.
     """
     raw = np.asarray(raw_score, dtype=np.float32)
     if raw.ndim != 2:
@@ -52,6 +92,20 @@ def normalize_relative_depth(raw_score: np.ndarray, *, near_is_high: bool,
     else:
         unit[high_mask] = 1.0
     unit = np.clip(unit, 0.0, 1.0)
+
+    if use_disparity_inversion:
+        # d_norm in [0, 1]: 1.0 = nearest (Z_near), 0.0 = farthest (Z_far).
+        d_norm = unit if near_is_high else (1.0 - unit)
+        if auto_depth_bounds:
+            z_near, z_far = estimate_depth_bounds_from_disparity(
+                d_norm, hfov_deg=hfov_deg, subject_mask=subject_mask
+            )
+        else:
+            z_near, z_far = float(near_value), float(far_value)
+        b = 1.0 / z_far
+        a = (1.0 / z_near) - b
+        return (1.0 / np.maximum(a * d_norm + b, 1e-6)).astype(np.float32)
+
     if near_is_high:
         unit = 1.0 - unit
     return (near_value + (far_value - near_value) * unit).astype(np.float32)
@@ -97,7 +151,9 @@ class HuggingFaceDepthAnythingV2:
                  relative_near_is_high: Optional[bool] = None,
                  device: str = 'auto',
                  metric_license_reviewed: bool = False,
-                 revision: str | None = None) -> None:
+                 revision: str | None = None,
+                 use_disparity_inversion: bool = False,
+                 hfov_deg: float = 55.0) -> None:
         if model_id is None:
             model_id = self.HIGH_PRECISION_RELATIVE_MODEL if quality_tier == 'studio_high' else self.DEFAULT_RELATIVE_MODEL
         if output_kind == 'relative' and relative_near_is_high is None:
@@ -110,6 +166,8 @@ class HuggingFaceDepthAnythingV2:
         self.device_request = device
         self.metric_license_reviewed = metric_license_reviewed
         self.revision = revision
+        self.use_disparity_inversion = bool(use_disparity_inversion)
+        self.hfov_deg = float(hfov_deg)
         self._processor = None
         self._model = None
         self._torch = None
@@ -206,7 +264,13 @@ class HuggingFaceDepthAnythingV2:
             depth = np.where(valid, raw, 0.0).astype(np.float32)
             kind = 'metric'
         else:
-            depth = normalize_relative_depth(raw, near_is_high=bool(self.relative_near_is_high))
+            depth = normalize_relative_depth(
+                raw,
+                near_is_high=bool(self.relative_near_is_high),
+                use_disparity_inversion=self.use_disparity_inversion,
+                hfov_deg=self.hfov_deg,
+                auto_depth_bounds=self.use_disparity_inversion,
+            )
             valid = np.ones(raw.shape, dtype=bool)
             kind = 'relative'
         # This model head does not expose calibrated per-pixel uncertainty; use a conservative

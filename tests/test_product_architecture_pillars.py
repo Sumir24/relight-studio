@@ -140,8 +140,8 @@ def test_virtual_studio_reflection_probe_follows_reflection_vector():
         lights=[Light(name="red_pt", kind="point", position=(-1.8, 0.0, 1.0), color=(1.0, 0.15, 0.15), strength=3.0, radius=0.35)],
         ambient_strength=0.10,
     )
-    settings_on = EngineSettings.studio_3d(virtual_studio_reflection=True)
-    settings_off = EngineSettings.studio_3d(virtual_studio_reflection=False)
+    settings_on = EngineSettings.studio_3d(virtual_studio_reflection=True, fixed_subject_falloff=False)
+    settings_off = EngineSettings.studio_3d(virtual_studio_reflection=False, fixed_subject_falloff=False)
     _, spec_on, _ = evaluate_rig(scene, cam, pts, normals, rig, settings_on)
     _, spec_off, _ = evaluate_rig(scene, cam, pts, normals, rig, settings_off)
     # Virtual studio reflection probe should add significant red reflection energy on the left-facing curved flank
@@ -349,3 +349,90 @@ def test_mask_edge_continuity():
     delta = res_on.rgb_srgb - res_off.rgb_srgb
     dx_delta = np.abs(np.diff(delta, axis=1, prepend=delta[:, :1]))
     assert float(np.percentile(dx_delta[edge_band], 95)) < 0.04
+
+
+def test_colored_light_highlight_preserves_tonal_monotonicity_and_chroma():
+    h, w = 64, 64
+    cam = CameraModel(75.0, 75.0, w / 2.0, h / 2.0)
+    yy, xx = np.mgrid[0:h, 0:w].astype(np.float32)
+    r2 = ((xx - 32.0) ** 2 + (yy - 32.0) ** 2) / (22.0 ** 2)
+    sphere = r2 <= 1.0
+
+    # Neutral silver chrome-like curved surface with bright specular band
+    rgb = np.full((h, w, 3), 0.35, dtype=np.float32)
+    band = np.exp(-((xx - 36.0) / 8.0) ** 2)
+    rgb[sphere] = np.clip(0.18 + 0.72 * band[sphere], 0.05, 0.92)[..., None]
+
+    depth = np.full((h, w), 3.0, dtype=np.float32)
+    depth[sphere] = 1.6 - 0.35 * (1.0 - r2[sphere])
+    normals = np.zeros((h, w, 3), dtype=np.float32)
+    normals[..., 2] = -1.0
+    normals[sphere, 0] = (xx[sphere] - 32.0) / 24.0
+    normals[sphere, 1] = -(yy[sphere] - 32.0) / 24.0
+    normals[sphere, 2] = -np.sqrt(np.maximum(1.0 - normals[sphere, 0] ** 2 - normals[sphere, 1] ** 2, 0.1))
+
+    scene = SceneBuffers(
+        rgb_srgb=rgb,
+        depth=depth,
+        depth_kind="relative",
+        depth_confidence=np.ones((h, w), dtype=np.float32),
+        lightable_mask=np.ones((h, w), dtype=np.float32),
+        normals=normals,
+        geometry_confidence=np.ones((h, w), dtype=np.float32),
+        albedo=rgb.copy(),
+        source_shading=np.full((h, w), 0.55, dtype=np.float32),
+        non_diffuse_residual=np.clip(rgb - 0.45, 0.0, 0.4),
+        metalness=np.zeros((h, w), dtype=np.float32),
+        roughness=np.full((h, w), 0.55, dtype=np.float32),
+    )
+    src_rig = LightingRig(ambient_strength=0.45, lights=(Light("src", "directional", direction=(-0.3, 0.3, -0.9), strength=0.6, casts_shadows=False),))
+    tgt_rig = LightingRig(ambient_color=(0.12, 0.02, 0.02), ambient_strength=0.03, lights=(Light("red", "point", position=(1.1, 0.1, 0.8), color=(1.0, 0.02, 0.02), strength=5.0, radius=0.14),))
+    res = relight(scene, cam, src_rig, tgt_rig, EngineSettings.studio_3d())
+
+    peak_px = res.rgb_srgb[32, 38]
+    mid_px = res.rgb_srgb[32, 30]
+    # Peak lit cheekbone stays brighter and retains rich red chroma without collapsing to salmon pink
+    assert float(peak_px[0]) >= float(mid_px[0]) - 0.02
+    assert float(peak_px[0] - peak_px[1]) > 0.25
+
+
+def test_conductor_calibration_detects_achromatic_mosaic_sculpture_not_human_skin():
+    from relight_engine.calibration import calibrate_conductor_from_appearance
+
+    h, w = 80, 80
+    yy, xx = np.mgrid[0:h, 0:w].astype(np.float32)
+    r2 = ((xx - 40.0) ** 2 + (yy - 40.0) ** 2) / (28.0 ** 2)
+    depth = np.full((h, w), 2.0, dtype=np.float32)
+    normals = np.zeros((h, w, 3), dtype=np.float32)
+    normals[..., 2] = -1.0
+    sphere = r2 <= 1.0
+    normals[sphere, 0] = (xx[sphere] - 40.0) / 30.0
+    normals[sphere, 1] = -(yy[sphere] - 40.0) / 30.0
+    normals[sphere, 2] = -np.sqrt(np.maximum(1.0 - normals[sphere, 0] ** 2 - normals[sphere, 1] ** 2, 0.1))
+
+    # Achromatic silver specular/trough sculpture with subtle 2px mosaic modulation and a 'face' mask
+    stripe = 0.45 + 0.45 * np.sin((xx - 40.0) * 0.25)
+    mosaic = 0.06 * (((xx.astype(int) + yy.astype(int)) % 2) * 2 - 1)
+    gray = np.clip(stripe + mosaic, 0.03, 0.96).astype(np.float32)
+    rgb_chrome = np.repeat(gray[..., None], 3, axis=-1)
+    face_mask = sphere.astype(np.float32)
+
+    sc_chrome = SceneBuffers(
+        rgb_srgb=rgb_chrome, depth=depth, depth_kind="relative",
+        depth_confidence=np.ones((h, w), dtype=np.float32), lightable_mask=np.ones((h, w), dtype=np.float32),
+        normals=normals, geometry_confidence=np.ones((h, w), dtype=np.float32),
+        semantic_masks={"face": face_mask},
+    )
+    cond = calibrate_conductor_from_appearance(sc_chrome)
+    assert cond is not None
+    assert float(np.max(cond[0][sphere])) > 0.35
+
+    # Warm chromatic human face with similar luminance contrast must remain non-metallic
+    rgb_skin = np.stack([gray, gray * 0.72, gray * 0.56], axis=-1).astype(np.float32)
+    sc_skin = SceneBuffers(
+        rgb_srgb=rgb_skin, depth=depth, depth_kind="relative",
+        depth_confidence=np.ones((h, w), dtype=np.float32), lightable_mask=np.ones((h, w), dtype=np.float32),
+        normals=normals, geometry_confidence=np.ones((h, w), dtype=np.float32),
+        semantic_masks={"face": face_mask},
+    )
+    assert calibrate_conductor_from_appearance(sc_skin) is None
