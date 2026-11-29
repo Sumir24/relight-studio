@@ -66,15 +66,22 @@ def compute_screen_space_reflections(
     max_steps: int = 32,
     strength: float = 0.65,
     r_subject: float | None = None,
+    return_delta: bool = False,
 ) -> np.ndarray:
     """Trace screen-space reflection rays `R = reflect(-V, N)` via Hi-Z depth traversal.
 
     Operates strictly on shiny/metallic pixels (`metalness > 0.2` or `roughness < 0.35`),
     returning exact zeros elsewhere (`max abs diff == 0.0`), with smooth edge fading and
     studio-dome fallback when rays miss or leave the viewport.
+
+    With return_delta=True, return the signed replacement for an environment
+    term already in the lighting buffer: strength * confidence * (hit - env).
+    Misses then contribute zero instead of adding the environment a second time.
     """
     depth = np.asarray(scene.depth, dtype=np.float32)
     h, w = depth.shape
+    if return_delta and (not np.isfinite(strength) or not 0.0 <= strength <= 1.0):
+        raise ValueError("SSR replacement strength must be finite and in [0,1].")
     if float(strength) <= 0.0:
         return np.zeros((h, w, 3), dtype=np.float32)
 
@@ -207,7 +214,7 @@ def compute_screen_space_reflections(
         rough_fade = np.clip((0.55 - r_arr[hy, hx]) / 0.35, 0.08, 1.0)
         hit_conf = (edge_fade * rough_fade).astype(np.float32)
 
-        f0_d = np.clip(specular_level[hy, hx], 0.0, 1.0)[..., None]
+        f0_d = (0.04 + 0.12 * np.clip(specular_level[hy, hx], 0.0, 1.0))[..., None]
         f0_c = np.clip(specular_color[hy, hx], 0.0, 1.0)
         m_h = m_arr[hy, hx][..., None]
         f0 = f0_d * (1.0 - m_h) + f0_c * m_h
@@ -215,7 +222,10 @@ def compute_screen_space_reflections(
         fresnel = f0 + (np.maximum(1.0 - r_arr[hy, hx][..., None], f0) - f0) * np.power(1.0 - ndv_h, 5.0)
 
         # Blend hit radiance with studio dome fallback where hit confidence drops.
-        if env_fallback is not None:
+        if return_delta:
+            fallback = env_fallback[hy, hx] if env_fallback is not None else 0.0
+            ssr_val = hit_conf[..., None] * (sampled * fresnel - fallback)
+        elif env_fallback is not None:
             fb_h = env_fallback[hy, hx]
             ssr_val = sampled * hit_conf[..., None] * fresnel + fb_h * (1.0 - hit_conf[..., None])
         else:
@@ -223,7 +233,7 @@ def compute_screen_space_reflections(
         out_ssr[hy, hx] = (ssr_val * float(strength)).astype(np.float32)
 
     # Also keep optional studio fallback softly blended on active miss pixels when supplied.
-    if env_fallback is not None:
+    if env_fallback is not None and not return_delta:
         miss_mask = active.copy()
         if np.any(hit_mask):
             miss_mask[ys[hit_mask], xs[hit_mask]] = False
@@ -232,4 +242,4 @@ def compute_screen_space_reflections(
             out_ssr[miss_mask] = (env_fallback[miss_mask] * rough_w * float(strength) * 0.35).astype(np.float32)
 
     out_ssr[~active] = 0.0
-    return np.maximum(out_ssr, 0.0).astype(np.float32)
+    return out_ssr if return_delta else np.maximum(out_ssr, 0.0).astype(np.float32)

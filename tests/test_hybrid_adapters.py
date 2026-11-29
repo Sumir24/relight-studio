@@ -12,7 +12,8 @@ from relight_engine.adapters.registry import (
 )
 
 
-def test_diffusers_normal_and_intrinsic_adapters_resize_validate_and_close_cleanly(monkeypatch):
+@pytest.mark.parametrize("weight_variant", [None, "fp16"])
+def test_diffusers_normal_and_intrinsic_adapters_resize_validate_and_close_cleanly(monkeypatch, weight_variant):
     from relight_engine.adapters.diffusers_normals import DiffusersNormalAdapter
     from relight_engine.adapters.diffusers_intrinsics import DiffusersIntrinsicAdapter
 
@@ -32,6 +33,7 @@ def test_diffusers_normal_and_intrinsic_adapters_resize_validate_and_close_clean
 
         def __call__(self, image, **_kwargs):
             seen["calls"].append((self.kind, image.size))
+            seen[f"{self.kind}_call_options"] = _kwargs
             h_out, w_out = 10, 12
             if self.kind == "normals":
                 # Output unnormalized normals pointing toward camera (+Z in external convention)
@@ -95,8 +97,8 @@ def test_diffusers_normal_and_intrinsic_adapters_resize_validate_and_close_clean
     monkeypatch.setitem(sys.modules, "torch", fake_torch)
 
     rev = "a" * 40
-    normal_adapter = DiffusersNormalAdapter(device="mps", revision=rev)
-    intrinsic_adapter = DiffusersIntrinsicAdapter(device="mps", revision=rev)
+    normal_adapter = DiffusersNormalAdapter(device="mps", revision=rev, weight_variant=weight_variant, processing_resolution=512)
+    intrinsic_adapter = DiffusersIntrinsicAdapter(device="mps", revision=rev, weight_variant=weight_variant, processing_resolution=512)
     assert isinstance(normal_adapter, NormalEstimator)
     assert isinstance(intrinsic_adapter, IntrinsicEstimator)
 
@@ -108,6 +110,8 @@ def test_diffusers_normal_and_intrinsic_adapters_resize_validate_and_close_clean
     assert float(np.mean(norm_pred.normals[..., 2])) == pytest.approx(-1.0, abs=1e-5)
     assert norm_pred.confidence.shape == (15, 21)
     assert seen["normals_load"][1]["revision"] == rev
+    assert seen["normals_load"][1].get("variant") == weight_variant
+    assert seen["normals_call_options"]["processing_resolution"] == 512
     assert normal_adapter.close()["released"] is True
     assert normal_adapter.close()["released"] is False
 
@@ -119,6 +123,8 @@ def test_diffusers_normal_and_intrinsic_adapters_resize_validate_and_close_clean
     assert intr_pred.non_diffuse_residual is not None
     assert intr_pred.non_diffuse_residual.shape == (15, 21, 3)
     assert seen["intrinsics_load"][1]["revision"] == rev
+    assert seen["intrinsics_load"][1].get("variant") == weight_variant
+    assert seen["intrinsics_call_options"]["processing_resolution"] == 512
     assert intrinsic_adapter.close()["released"] is True
     assert fake_torch.mps.syncs >= 2
     assert fake_torch.mps.empties >= 2

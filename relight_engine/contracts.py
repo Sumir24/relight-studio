@@ -672,6 +672,8 @@ class EngineSettings:
         _finite_scalar('ssss_width_scale', self.ssss_width_scale)
         _finite_scalar('ssss_transmission_strength', self.ssss_transmission_strength)
         _finite_scalar('ssr_strength', self.ssr_strength)
+        if self.ssr_strength > 1.0:
+            raise ValueError('ssr_strength must be in [0,1] for environment replacement.')
         if self.ssss_width_scale < 0.0 or self.ssss_transmission_strength < 0.0 or self.ssr_strength < 0.0:
             raise ValueError('ssss and ssr strengths/scales must be non-negative.')
         if self.quality_mode not in ('standard', 'preview', 'final'):
@@ -737,6 +739,11 @@ class EngineSettings:
                 raise ValueError(f'{unit_name} must be in [0,1].')
         if self.operation not in ('replace', 'add'):
             raise ValueError("operation must be 'replace' or 'add'.")
+        if self.disparity_inversion_depth:
+            raise ValueError(
+                "disparity_inversion_depth is an analysis option, not a render operation; "
+                "reanalyze with --depth-conversion inverse_depth."
+            )
         if self.source_exposure_scale <= 0.0:
             raise ValueError('source_exposure_scale must be positive.')
         wb = np.asarray(self.source_white_balance, dtype=np.float64)

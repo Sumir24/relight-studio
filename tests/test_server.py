@@ -66,6 +66,9 @@ def test_server_analyze_job_lifecycle_and_relight_endpoints(tmp_path):
     def fake_analyzer(image_path: Path, out_dir: Path, options: dict, device: str, on_progress):
         assert image_path.is_file()
         assert device == "cpu"
+        assert options["depth_conversion"] == "inverse_depth"
+        assert options["depth_model"] == "depth-anything/Depth-Anything-V2-Small-hf"
+        assert options["depth_revision"] == "abc123"
         on_progress("estimating_depth", 0.3)
         _write_synthetic_scene(out_dir, h=40, w=60)
         on_progress("complete", 1.0)
@@ -83,7 +86,7 @@ def test_server_analyze_job_lifecycle_and_relight_endpoints(tmp_path):
         upload = client.post(
             "/v1/scenes/analyze",
             files={"file": ("photo.png", _png_bytes(60, 40), "image/png")},
-            data={"scene_id": "demo_scene", "hfov": "55", "prompts": "subject"},
+            data={"scene_id": "demo_scene", "hfov": "55", "prompts": "subject", "depth_revision": "abc123"},
         )
         assert upload.status_code == 202
         job_id = upload.json()["job_id"]
@@ -94,6 +97,12 @@ def test_server_analyze_job_lifecycle_and_relight_endpoints(tmp_path):
                 break
             time.sleep(0.02)
         assert js["status"] == "ready"
+        bad_conversion = client.post(
+            "/v1/scenes/analyze",
+            files={"file": ("photo.png", _png_bytes(), "image/png")},
+            data={"depth_conversion": "imaginary_depth"},
+        )
+        assert bad_conversion.status_code == 422
         assert "demo_scene" in client.get("/v1/scenes").json()
 
         summary = client.get("/v1/scenes/demo_scene")
@@ -139,6 +148,11 @@ def test_server_analyze_job_lifecycle_and_relight_endpoints(tmp_path):
         }
         res_full = client.post("/v1/scenes/demo_scene/relight", json=relight_payload)
         assert res_full.status_code == 200
+        unsupported = client.post(
+            "/v1/scenes/demo_scene/relight",
+            json={**relight_payload, "settings": {"disparity_inversion_depth": True}},
+        )
+        assert unsupported.status_code == 422
         body = res_full.json()
         assert body["resolution"] == [60, 40]
         img_resp = client.get(body["render_url"])

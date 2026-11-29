@@ -39,12 +39,18 @@ def downsample_scene_and_arrays_for_preview(
     scaled_camera = CameraModel(
         fx=camera.fx * sx,
         fy=camera.fy * sy,
-        cx=camera.cx * sx,
-        cy=camera.cy * sy,
+        cx=(camera.cx + 0.5) * sx - 0.5,
+        cy=(camera.cy + 0.5) * sy - 0.5,
     )
+
+    def _geometry(arr: np.ndarray) -> np.ndarray:
+        # Sample geometry together: averaging across a silhouette invents a
+        # surface between foreground and background (or invalid depth).
+        return cv2.resize(arr.astype(np.float32), (tw, th), interpolation=cv2.INTER_NEAREST_EXACT)
+
     scaled_normals = None
     if scene.normals is not None:
-        nrm = _resize_map(scene.normals, (tw, th))
+        nrm = _geometry(scene.normals)
         lens = np.linalg.norm(nrm, axis=-1, keepdims=True)
         valid = lens[..., 0] > 1e-6
         nrm = np.where(
@@ -63,11 +69,13 @@ def downsample_scene_and_arrays_for_preview(
     scaled_arrays: dict[str, np.ndarray] = {}
     if arrays is not None:
         for key, val in arrays.items():
-            if key.startswith("mask_") or key in ("lightable_mask", "protected_mask", "alpha_mask", "depth_confidence", "geometry_confidence", "material_confidence"):
+            if key in ("depth", "depth_confidence", "geometry_confidence"):
+                scaled_arrays[key] = _geometry(val)
+            elif key.startswith("mask_") or key in ("lightable_mask", "protected_mask", "alpha_mask", "material_confidence"):
                 scaled_arrays[key] = np.clip(_resize_map(val, (tw, th), is_mask=True), 0.0, 1.0)
             elif key == "normals" and scaled_normals is not None:
                 scaled_arrays[key] = scaled_normals
-            elif key in ("depth", "source_shading", "non_diffuse_residual"):
+            elif key in ("source_shading", "non_diffuse_residual"):
                 scaled_arrays[key] = np.maximum(_resize_map(val, (tw, th)), 0.0)
             elif key == "anisotropy_angle":
                 scaled_arrays[key] = _resize_map(val, (tw, th))
@@ -76,8 +84,8 @@ def downsample_scene_and_arrays_for_preview(
 
     scaled_scene = SceneBuffers(
         rgb_srgb=np.clip(_resize_map(scene.rgb_srgb, (tw, th)), 0.0, 1.0),
-        depth=np.maximum(_resize_map(scene.depth, (tw, th)), 0.0),
-        depth_confidence=np.clip(_resize_map(scene.depth_confidence, (tw, th), is_mask=True), 0.0, 1.0),
+        depth=_geometry(scene.depth),
+        depth_confidence=_geometry(scene.depth_confidence),
         lightable_mask=np.clip(_resize_map(scene.lightable_mask, (tw, th), is_mask=True), 0.0, 1.0),
         depth_kind=scene.depth_kind,
         roughness=_opt(scene.roughness, clip01=True),
@@ -89,7 +97,7 @@ def downsample_scene_and_arrays_for_preview(
         anisotropy=_opt(scene.anisotropy, clip01=True),
         anisotropy_angle=_opt(scene.anisotropy_angle),
         normals=scaled_normals,
-        geometry_confidence=_opt(scene.geometry_confidence, mask=True, clip01=True),
+        geometry_confidence=None if scene.geometry_confidence is None else _geometry(scene.geometry_confidence),
         alpha_mask=_opt(scene.alpha_mask, mask=True, clip01=True),
         metadata=dict(scene.metadata),
         protected_mask=_opt(scene.protected_mask, mask=True, clip01=True),
@@ -157,10 +165,12 @@ def depth_guided_upsample_batch(
 
     gx = (np.arange(w, dtype=np.float32) + 0.5) * (lw / float(w)) - 0.5
     gy = (np.arange(h, dtype=np.float32) + 0.5) * (lh / float(h)) - 0.5
-    x0 = np.clip(np.floor(gx).astype(np.int32), 0, lw - 1)
+    gx = np.clip(gx, 0.0, lw - 1.0)
+    gy = np.clip(gy, 0.0, lh - 1.0)
+    x0 = np.floor(gx).astype(np.int32)
     x1 = np.clip(x0 + 1, 0, lw - 1)
     wx = (gx - x0).astype(np.float32)[None, :]
-    y0 = np.clip(np.floor(gy).astype(np.int32), 0, lh - 1)
+    y0 = np.floor(gy).astype(np.int32)
     y1 = np.clip(y0 + 1, 0, lh - 1)
     wy = (gy - y0).astype(np.float32)[:, None]
 

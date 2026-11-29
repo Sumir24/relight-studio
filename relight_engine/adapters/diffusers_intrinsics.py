@@ -35,6 +35,7 @@ class DiffusersIntrinsicAdapter:
         processing_resolution: int | None = None,
         output_is_linear: bool = True,
         revision: str | None = None,
+        weight_variant: str | None = None,
     ) -> None:
         if variant_kind not in ("lighting", "appearance"):
             raise ValueError("variant_kind must be 'lighting' or 'appearance'.")
@@ -52,6 +53,7 @@ class DiffusersIntrinsicAdapter:
         self.processing_resolution = processing_resolution
         self.output_is_linear = bool(output_is_linear)
         self.revision = revision
+        self.weight_variant = weight_variant
         self._torch = None
         self._device: str | None = None
         self._pipe: Any = None
@@ -71,6 +73,8 @@ class DiffusersIntrinsicAdapter:
         kwargs: dict[str, Any] = {"torch_dtype": dtype}
         if self.revision:
             kwargs["revision"] = self.revision
+        if self.weight_variant:
+            kwargs["variant"] = self.weight_variant
         pipe = MarigoldIntrinsicsPipeline.from_pretrained(self.model_id, **kwargs)
         pipe.set_progress_bar_config(disable=True)
         self._pipe = pipe.to(device)

@@ -14,6 +14,33 @@ from relight_engine.server import ServerConfig, create_app
 from tests.test_server import _png_bytes, _write_synthetic_scene
 
 
+def test_analysis_worker_forwards_depth_configuration(monkeypatch, tmp_path):
+    from relight_engine.server import worker
+
+    commands = []
+
+    class Process:
+        stdout = iter(["[1/5] Estimating relative depth...\n"])
+
+        def __init__(self, cmd, **kwargs):
+            commands.append(cmd)
+
+        def wait(self):
+            return 0
+
+    monkeypatch.setattr(worker.subprocess, "Popen", Process)
+    worker.default_scene_analyzer(
+        tmp_path / "image.png", tmp_path / "scene",
+        {"depth_conversion": "legacy_linear", "depth_model": "reviewed/checkpoint", "depth_revision": "abc123", "hfov": 72},
+        "cpu", lambda stage, progress: None,
+    )
+    cmd = commands[0]
+    assert cmd[cmd.index("--depth-conversion") + 1] == "legacy_linear"
+    assert cmd[cmd.index("--depth-model") + 1] == "reviewed/checkpoint"
+    assert cmd[cmd.index("--depth-revision") + 1] == "abc123"
+    assert cmd[cmd.index("--hfov") + 1] == "72"
+
+
 def test_phase7_session_cache_transient_previews_and_revision_cancellation(tmp_path):
     preload_root = tmp_path / "preloaded"
     _write_synthetic_scene(preload_root / "sess_scene", h=40, w=60)

@@ -9,6 +9,7 @@ from .contracts import CameraModel, SceneBuffers
 
 _GEOMETRY_CACHE: OrderedDict[tuple, tuple[np.ndarray, np.ndarray, np.ndarray]] = OrderedDict()
 _AO_CACHE: OrderedDict[tuple, np.ndarray] = OrderedDict()
+_DEPTH_FUSION_CACHE: OrderedDict[tuple, np.ndarray] = OrderedDict()
 _GEOMETRY_CACHE_LOCK = threading.Lock()
 _GEOMETRY_CACHE_MAX = 4
 
@@ -357,80 +358,94 @@ def integrate_normals_with_depth_prior(
     *,
     screen_lambda: float = 0.06,
     edge_threshold: float = 0.12,
+    normal_confidence: np.ndarray | None = None,
 ) -> np.ndarray:
-    """Fuse high-frequency surface normals with coarse depth via Screened Poisson DCT integration.
+    """Confidence-weighted perspective integration in log-depth.
 
-    Minimizes ||grad Z - (p, q)||_2^2 + lambda ||Z - Z_0||_2^2 with edge-aware
-    discontinuity gating so depth relief aligns with surface normals without bleeding
-    across foreground-to-background depth cliffs.
+    Solve ||sqrt(W)(D log Z - g(N, camera))||^2 + lambda ||log Z - log Z0||^2.
+    The same edge weights enter both sides of the solve; invalid pixels and
+    depth discontinuities are disconnected, rather than blurred by a global DCT.
     """
-    from scipy.fft import dctn, idctn
+    from scipy.sparse.linalg import LinearOperator, cg
 
-    z0 = np.asarray(depth, dtype=np.float32)
-    n = np.asarray(normals, dtype=np.float32)
+    camera.validate()
+    z0 = np.asarray(depth, dtype=np.float64)
+    n = np.asarray(normals, dtype=np.float64)
+    if z0.ndim != 2 or min(z0.shape, default=0) < 2 or not np.isfinite(z0).all() or np.any(z0 < 0):
+        raise ValueError("depth must be finite non-negative camera-Z, at least 2x2.")
+    if n.shape != (*z0.shape, 3) or not np.isfinite(n).all():
+        raise ValueError("normals must be finite and aligned with depth (HxWx3).")
+    if not np.isfinite([screen_lambda, edge_threshold]).all() or screen_lambda <= 0 or edge_threshold <= 0:
+        raise ValueError("screen_lambda and edge_threshold must be finite and positive.")
+    conf = np.ones_like(z0) if normal_confidence is None else np.asarray(normal_confidence, dtype=np.float64)
+    if conf.shape != z0.shape or not np.isfinite(conf).all() or np.any((conf < 0) | (conf > 1)):
+        raise ValueError("normal_confidence must match depth and be finite in [0,1].")
+
+    key = (_geom_digest(depth), _geom_digest(normals), _geom_digest(normal_confidence),
+           camera.fx, camera.fy, camera.cx, camera.cy, screen_lambda, edge_threshold)
+    with _GEOMETRY_CACHE_LOCK:
+        cached = _DEPTH_FUSION_CACHE.get(key)
+        if cached is not None:
+            _DEPTH_FUSION_CACHE.move_to_end(key)
+            return cached.copy()
+
     valid = z0 > 0
-    if not np.any(valid) or n.shape[:2] != z0.shape:
-        return z0
+    log_z = np.log(np.where(valid, z0, 1.0))
+    lengths = np.linalg.norm(n, axis=-1)
+    n = n / np.maximum(lengths[..., None], 1e-8)
+    support = valid & (lengths > 1e-6)
+    yy, xx = np.indices(z0.shape, dtype=np.float64)
+    rays = np.stack(((xx - camera.cx) / camera.fx, (camera.cy - yy) / camera.fy, np.ones_like(z0)), axis=-1)
 
-    h, w = z0.shape
-    z_lo, z_hi = np.percentile(z0[valid], [10.0, 90.0])
-    # Suppress normal-depth re-sculpting on distant terrain/horizon cliffs where monocular normals smooth jagged silhouettes.
-    fg_gate = np.clip((2.8 * max(float(z_lo), 0.2) - z0) / max(0.8 * float(z_lo), 0.35), 0.0, 1.0).astype(np.float32)
-    if float(z_hi) <= 1.2 * max(float(z_lo), 0.2):
-        fg_gate = np.ones_like(z0, dtype=np.float32)
+    def edge_terms(first, second):
+        edge_n = n[first] + n[second]
+        edge_n /= np.maximum(np.linalg.norm(edge_n, axis=-1, keepdims=True), 1e-8)
+        d1 = np.sum(edge_n * rays[first], axis=-1)
+        d2 = np.sum(edge_n * rays[second], axis=-1)
+        prior_gradient = log_z[second] - log_z[first]
+        usable = (support[first] & support[second] & (d1 * d2 > 0)
+                  & (np.abs(d1) > 1e-4) & (np.abs(d2) > 1e-4)
+                  & (np.abs(prior_gradient) < edge_threshold))
+        weights = (usable * np.minimum(conf[first], conf[second])
+                   * np.exp(-(prior_gradient / edge_threshold) ** 2))
+        # On a plane n.P = c and P = Z*ray, Z2/Z1 = (n.ray1)/(n.ray2).
+        target = np.log(np.maximum(np.abs(d1), 1e-8)) - np.log(np.maximum(np.abs(d2), 1e-8))
+        return weights, target - prior_gradient
 
-    n_len = np.linalg.norm(n, axis=-1, keepdims=True)
-    n_unit = n / np.maximum(n_len, 1e-8)
+    wx, gx = edge_terms((slice(None), slice(None, -1)), (slice(None), slice(1, None)))
+    wy, gy = edge_terms((slice(None, -1), slice(None)), (slice(1, None), slice(None)))
 
-    # Pixel-space depth gradients implied by camera-space normals (+X right, +Y up, +Z away).
-    inv_nz = 1.0 / np.maximum(-n_unit[..., 2], 0.15)
-    p_n = (z0 / max(float(camera.fx), 1.0)) * (n_unit[..., 0] * inv_nz)
-    q_n = -(z0 / max(float(camera.fy), 1.0)) * (n_unit[..., 1] * inv_nz)
+    def adjoint(x, y):
+        out = np.zeros_like(z0)
+        out[:, :-1] -= x
+        out[:, 1:] += x
+        out[:-1, :] -= y
+        out[1:, :] += y
+        return out
 
-    max_slope = 0.15 * z0
-    p_n = np.clip(p_n, -max_slope, max_slope)
-    q_n = np.clip(q_n, -max_slope, max_slope)
+    def matvec(vector):
+        x = vector.reshape(z0.shape)
+        return (screen_lambda * x + adjoint(wx * np.diff(x, axis=1), wy * np.diff(x, axis=0))).ravel()
 
-    dx_z = np.zeros_like(z0)
-    dx_z[:, :-1] = z0[:, 1:] - z0[:, :-1]
-    dy_z = np.zeros_like(z0)
-    dy_z[:-1, :] = z0[1:, :] - z0[:-1, :]
-
-    # Attenuate normal integration across sharp depth discontinuities and distant horizon backgrounds.
-    et = max(float(edge_threshold), 1e-3)
-    wx = (np.exp(-((np.abs(dx_z) / np.maximum(z0, 1e-3)) / et) ** 2) * fg_gate).astype(np.float32)
-    wy = (np.exp(-((np.abs(dy_z) / np.maximum(z0, 1e-3)) / et) ** 2) * fg_gate).astype(np.float32)
-
-    p = wx * p_n + (1.0 - wx) * dx_z
-    q = wy * q_n + (1.0 - wy) * dy_z
-    p[:, -1] = 0.0
-    q[-1, :] = 0.0
-
-    # Exact adjoint divergence: D_x^T p + D_y^T q + lambda * Z_0
-    rhs_x = np.zeros_like(p)
-    rhs_x[:, 0] = -p[:, 0]
-    rhs_x[:, 1:-1] = p[:, :-2] - p[:, 1:-1]
-    rhs_x[:, -1] = p[:, -2]
-
-    rhs_y = np.zeros_like(q)
-    rhs_y[0, :] = -q[0, :]
-    rhs_y[1:-1, :] = q[:-2, :] - q[1:-1, :]
-    rhs_y[-1, :] = q[-2, :]
-
-    lam = max(float(screen_lambda), 1e-4)
-    rhs = (rhs_x + rhs_y + lam * z0).astype(np.float64)
-
-    ky = np.arange(h, dtype=np.float64)[:, None]
-    kx = np.arange(w, dtype=np.float64)[None, :]
-    denom = lam + 4.0 * np.sin(np.pi * ky / (2.0 * h)) ** 2 + 4.0 * np.sin(np.pi * kx / (2.0 * w)) ** 2
-
-    z_hat = dctn(rhs, type=2, norm="ortho") / np.maximum(denom, 1e-8)
-    z_out = idctn(z_hat, type=2, norm="ortho").astype(np.float32)
-
-    z_min = float(np.min(z0[valid]))
-    z_max = float(np.max(z0[valid]))
-    z_out = np.clip(z_out, 0.1 * z_min, 1.5 * z_max)
-    return np.where(valid, z_out, 0.0).astype(np.float32)
+    diagonal = np.full_like(z0, screen_lambda)
+    diagonal[:, :-1] += wx
+    diagonal[:, 1:] += wx
+    diagonal[:-1, :] += wy
+    diagonal[1:, :] += wy
+    operator = LinearOperator((z0.size, z0.size), matvec=matvec, dtype=np.float64)
+    preconditioner = LinearOperator(operator.shape, matvec=lambda x: x / diagonal.ravel(), dtype=np.float64)
+    delta, status = cg(operator, adjoint(wx * gx, wy * gy).ravel(), M=preconditioner, atol=1e-9, maxiter=400)
+    if status != 0:
+        raise RuntimeError(f"Normal-depth integration failed to converge (solver status {status}).")
+    z_out = np.where(valid, np.exp(log_z + delta.reshape(z0.shape)), 0.0).astype(np.float32)
+    if not np.isfinite(z_out).all():
+        raise RuntimeError("Normal-depth integration produced non-finite depth.")
+    with _GEOMETRY_CACHE_LOCK:
+        _DEPTH_FUSION_CACHE[key] = z_out.copy()
+        _DEPTH_FUSION_CACHE.move_to_end(key)
+        while len(_DEPTH_FUSION_CACHE) > _GEOMETRY_CACHE_MAX:
+            _DEPTH_FUSION_CACHE.popitem(last=False)
+    return z_out
 
 
 def _compute_albedo_edge_mask(src_rgb: np.ndarray) -> np.ndarray:
@@ -591,11 +606,13 @@ def prepare_geometry(
         normals /= np.maximum(lengths, 1e-8)
         normals[~valid_depth] = np.array([0.0, 0.0, -1.0], dtype=np.float32)
         if scene.geometry_confidence is not None:
-            geometry_confidence = np.asarray(scene.geometry_confidence, dtype=np.float32).copy()
+            prior = np.minimum(scene.geometry_confidence, scene.depth_confidence)
         else:
-            consistency = compute_depth_normal_consistency(points, scene.depth, normals)
-            cons_w = 1.0 - 0.85 * consistency["disagreement"]  # type: ignore[operator]
-            geometry_confidence = (np.asarray(scene.depth_confidence, dtype=np.float32) * cons_w).astype(np.float32)
+            prior = scene.depth_confidence
+        consistency = compute_depth_normal_consistency(points, scene.depth, normals)
+        cons_w = 1.0 - 0.85 * np.asarray(consistency["disagreement"])
+        geometry_confidence = (np.asarray(prior, dtype=np.float32) * cons_w).astype(np.float32)
+        geometry_confidence[lengths[..., 0] < 1e-6] = 0.0
     else:
         normals, geometry_confidence = estimate_normals(
             points, scene.depth, scene.depth_confidence

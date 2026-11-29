@@ -11,6 +11,7 @@ class DepthPrediction:
     confidence: np.ndarray
     kind: Literal['metric', 'relative']
     metadata: dict = field(default_factory=dict)
+    raw_score: np.ndarray | None = None
 
 
 def estimate_depth_bounds_from_disparity(
@@ -19,7 +20,7 @@ def estimate_depth_bounds_from_disparity(
     hfov_deg: float = 55.0,
     subject_mask: np.ndarray | None = None,
 ) -> tuple[float, float]:
-    """Estimate per-scene [Z_near, Z_far] bounds from camera FOV and foreground/background separation."""
+    """Heuristic relative bounds, not metric distance or camera calibration."""
     dn = np.asarray(d_norm, dtype=np.float32)
     fov = float(np.clip(hfov_deg, 20.0, 120.0))
     tan_half = float(np.tan(np.radians(0.5 * fov)))
@@ -94,6 +95,9 @@ def normalize_relative_depth(
     unit = np.clip(unit, 0.0, 1.0)
 
     if use_disparity_inversion:
+        # Keep inverse depth globally affine in the raw prediction. The legacy
+        # percentile-tail remapping above bends otherwise planar surfaces.
+        unit = (raw - raw_min) / (raw_max - raw_min)
         # d_norm in [0, 1]: 1.0 = nearest (Z_near), 0.0 = farthest (Z_far).
         d_norm = unit if near_is_high else (1.0 - unit)
         if auto_depth_bounds:
@@ -153,6 +157,7 @@ class HuggingFaceDepthAnythingV2:
                  metric_license_reviewed: bool = False,
                  revision: str | None = None,
                  use_disparity_inversion: bool = False,
+                 auto_depth_bounds: bool = False,
                  hfov_deg: float = 55.0) -> None:
         if model_id is None:
             model_id = self.HIGH_PRECISION_RELATIVE_MODEL if quality_tier == 'studio_high' else self.DEFAULT_RELATIVE_MODEL
@@ -167,6 +172,7 @@ class HuggingFaceDepthAnythingV2:
         self.metric_license_reviewed = metric_license_reviewed
         self.revision = revision
         self.use_disparity_inversion = bool(use_disparity_inversion)
+        self.auto_depth_bounds = bool(auto_depth_bounds)
         self.hfov_deg = float(hfov_deg)
         self._processor = None
         self._model = None
@@ -252,6 +258,8 @@ class HuggingFaceDepthAnythingV2:
         return raw, {
             'model_id': self.model_id,
             'device': self._device,
+            'input_resolution': [w, h],
+            'inference_resolution': list(inputs['pixel_values'].shape[-2:][::-1]),
             **revision_descriptor(self.revision),
         }
 
@@ -269,7 +277,7 @@ class HuggingFaceDepthAnythingV2:
                 near_is_high=bool(self.relative_near_is_high),
                 use_disparity_inversion=self.use_disparity_inversion,
                 hfov_deg=self.hfov_deg,
-                auto_depth_bounds=self.use_disparity_inversion,
+                auto_depth_bounds=self.auto_depth_bounds,
             )
             valid = np.ones(raw.shape, dtype=bool)
             kind = 'relative'
@@ -280,7 +288,16 @@ class HuggingFaceDepthAnythingV2:
             **raw_metadata,
             'depth_kind': kind,
             'relative_near_is_high': self.relative_near_is_high,
+            'conversion': (
+                'metric_passthrough' if kind == 'metric'
+                else 'inverse_depth_affine_v1' if self.use_disparity_inversion
+                else 'legacy_linear_percentile_v1'
+            ),
+            'raw_score_range': [float(np.min(raw)), float(np.max(raw))],
+            'camera_z_range': [float(np.min(depth[valid])), float(np.max(depth[valid]))],
+            'auto_depth_bounds': kind == 'relative' and self.use_disparity_inversion and self.auto_depth_bounds,
+            'hfov_deg': self.hfov_deg,
             'depth_units': 'metres' if kind == 'metric' else 'normalized-relative-units',
             'confidence_source': 'conservative constant prior; model does not emit calibrated confidence',
             'metric_license_reviewed_by_caller': self.metric_license_reviewed,
-        })
+        }, raw_score=raw.copy())

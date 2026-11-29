@@ -54,6 +54,7 @@ def default_scene_analyzer(
         "--hfov", str(options.get("hfov", 55.0)),
         "--hfov-source", str(options.get("hfov_source", "assumed")),
         "--near-is-high" if options.get("near_is_high", True) else "--far-is-high",
+        "--depth-conversion", str(options.get("depth_conversion", "inverse_depth")),
         "--scene-domain", str(options.get("scene_domain", "auto")),
         "--normal-backend", str(options.get("normal_backend", "marigold_normals")),
         "--normal-ensemble", str(options.get("normal_ensemble", 3)),
@@ -62,6 +63,9 @@ def default_scene_analyzer(
         "--material-backend", str(options.get("material_backend", "marigold_intrinsics_appearance")),
         "--material-ensemble", str(options.get("material_ensemble", 3)),
     ]
+    for key in ("depth_model", "depth_revision"):
+        if options.get(key):
+            cmd.extend([f"--{key.replace('_', '-')}", str(options[key])])
     if options.get("prompts"):
         cmd.extend(["--prompts", *[str(p) for p in options["prompts"]]])
     if options.get("protected_labels"):

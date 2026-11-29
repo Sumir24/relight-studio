@@ -95,6 +95,12 @@ def main() -> int:
     parser.add_argument("--image", required=True, type=Path)
     parser.add_argument("--out", type=Path, default=Path("scene_analysis"))
     parser.add_argument("--device", default="auto", choices=["auto", "cpu", "cuda", "mps"])
+    parser.add_argument("--segmentation-device", default=None, choices=["cpu", "cuda", "mps"],
+                        help="Optional device override for DINO/SAM2 on memory-constrained accelerators.")
+    parser.add_argument("--diffusion-variant", default=None, choices=["fp16"],
+                        help="Explicit checkpoint variant for Marigold analysis models.")
+    parser.add_argument("--diffusion-resolution", type=int, default=None,
+                        help="Marigold processing resolution; output buffers still match the input image.")
     parser.add_argument("--hfov", type=float, required=True,
                         help="Horizontal field of view. Supply calibrated/EXIF value or declare an approximation.")
     parser.add_argument("--hfov-source", default="assumed", choices=["assumed", "exif", "camera_profile", "checkerboard", "user_calibrated"])
@@ -116,6 +122,8 @@ def main() -> int:
     parser.add_argument("--scene-domain", default="auto", choices=["auto", *SUPPORTED_QA_DOMAINS],
                         help="Optional QA/profile hint only; it does not switch renderer physics.")
     parser.add_argument("--depth-model", default=HuggingFaceDepthAnythingV2.DEFAULT_RELATIVE_MODEL)
+    parser.add_argument("--depth-conversion", choices=["inverse_depth", "legacy_linear"], default="inverse_depth",
+                        help="Camera-Z conversion for DA2 relative predictions; legacy_linear reproduces old scenes.")
     parser.add_argument("--depth-revision", default=None,
                         help="Optional Hugging Face revision; use a full 40-character commit SHA for immutable pinning.")
     parser.add_argument("--discovery-revision", default=None,
@@ -145,6 +153,13 @@ def main() -> int:
     parser.add_argument("--strict-model-revisions", action="store_true",
                         help="Require full 40-character commit SHAs for every model used in this run.")
     args = parser.parse_args()
+    if args.diffusion_resolution is not None and args.diffusion_resolution < 64:
+        parser.error("--diffusion-resolution must be at least 64.")
+    diffusion_options = {}
+    if args.diffusion_variant is not None:
+        diffusion_options["weight_variant"] = args.diffusion_variant
+    if args.diffusion_resolution is not None:
+        diffusion_options["processing_resolution"] = args.diffusion_resolution
 
     if args.strict_model_revisions:
         required_revisions = {
@@ -185,6 +200,8 @@ def main() -> int:
     domain_hint.validate()
     inference_runtime: dict = {
         "device_requested": args.device,
+        "segmentation_device_requested": args.segmentation_device or args.device,
+        "diffusion_options": diffusion_options,
         "model_revisions": {
             "depth": revision_descriptor(args.depth_revision),
             "discovery": (
@@ -217,6 +234,8 @@ def main() -> int:
         model_id=args.depth_model, output_kind="relative",
         relative_near_is_high=bool(args.near_is_high), device=args.device,
         revision=args.depth_revision,
+        use_disparity_inversion=args.depth_conversion == "inverse_depth",
+        hfov_deg=args.hfov,
     )
     print("[1/5] Estimating relative depth...")
     depth_started = perf_counter()
@@ -271,7 +290,7 @@ def main() -> int:
 
     print("[3/5] Building open-vocabulary region masks...")
     segmentation_backend = HuggingFaceGroundedSAM2(
-        device=args.device, box_threshold=args.box_threshold,
+        device=args.segmentation_device or args.device, box_threshold=args.box_threshold,
         text_threshold=args.text_threshold, max_detections_per_prompt=args.max_detections,
         detector_revision=args.detector_revision,
         segmenter_revision=args.segmenter_revision,
@@ -309,7 +328,7 @@ def main() -> int:
     if args.normal_backend != "depth_derived":
         from relight_engine.adapters.registry import create_normal_backend
         print(f"[4b/5] Estimating surface normals with {args.normal_backend}...")
-        norm_kwargs = {"device": args.device, "ensemble_size": max(1, int(args.normal_ensemble))}
+        norm_kwargs = {"device": args.device, "ensemble_size": max(1, int(args.normal_ensemble)), **diffusion_options}
         if args.normal_revision:
             norm_kwargs["revision"] = args.normal_revision
         normal_backend = create_normal_backend(args.normal_backend, **norm_kwargs)
@@ -404,7 +423,7 @@ def main() -> int:
     if args.intrinsic_backend != "none":
         from relight_engine.adapters.registry import create_intrinsic_backend
         print(f"[4c/5] Estimating intrinsic buffers with {args.intrinsic_backend}...")
-        intr_kwargs = {"device": args.device, "ensemble_size": max(1, int(args.intrinsic_ensemble))}
+        intr_kwargs = {"device": args.device, "ensemble_size": max(1, int(args.intrinsic_ensemble)), **diffusion_options}
         if args.intrinsic_revision:
             intr_kwargs["revision"] = args.intrinsic_revision
         intrinsic_backend = create_intrinsic_backend(args.intrinsic_backend, **intr_kwargs)
@@ -427,7 +446,7 @@ def main() -> int:
     if args.material_backend != "none":
         from relight_engine.adapters.registry import create_intrinsic_backend
         print(f"[4d/5] Estimating material appearance priors with {args.material_backend}...")
-        mat_kwargs = {"device": args.device, "ensemble_size": max(1, int(args.material_ensemble))}
+        mat_kwargs = {"device": args.device, "ensemble_size": max(1, int(args.material_ensemble)), **diffusion_options}
         if args.material_revision:
             mat_kwargs["revision"] = args.material_revision
         material_backend = create_intrinsic_backend(args.material_backend, **mat_kwargs)
@@ -472,6 +491,9 @@ def main() -> int:
     scene.validate()
 
     print("[5/5] Saving generic scene buffers, masks and provenance...")
+    if depth.raw_score is not None:
+        np.save(args.out / "depth_raw.npy", depth.raw_score, allow_pickle=False)
+        depth.metadata["raw_score_artifact"] = "depth_raw.npy"
     save_gray(args.out / "depth_relative.png", depth.depth)
     Image.fromarray(np.round(np.clip((normals + 1.0) * 0.5, 0, 1) * 255).astype(np.uint8), mode="RGB").save(args.out / "normals_camera_space.png")
     save_mask(args.out / "geometry_confidence.png", geometry_conf)
@@ -500,7 +522,7 @@ def main() -> int:
         save_mask(args.out / "material_confidence.png", scene.material_confidence)
 
     # Structural QA catches degenerate model outputs but does not claim ground-truth accuracy.
-    quality_report = evaluate_scene_buffers(scene)
+    quality_report = evaluate_scene_buffers(scene, camera=calibration.camera)
     (args.out / "scene_quality_report.json").write_text(
         json.dumps(quality_report, indent=2), encoding="utf-8"
     )

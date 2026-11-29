@@ -2,7 +2,7 @@
 from __future__ import annotations
 
 from typing import Any, Literal, Optional
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, ConfigDict, Field
 
 
 class SourceCalibrationSchema(BaseModel):
@@ -97,6 +97,8 @@ class SourceIlluminationSchema(BaseModel):
 
 
 class EngineSettingsSchema(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
     preset: Optional[Literal["standard", "real_preserving", "studio_3d"]] = None
     base_blur_sigma: float = Field(18.0, gt=0.0)
     detail_power: float = Field(1.0, ge=0.0)
@@ -117,7 +119,7 @@ class EngineSettingsSchema(BaseModel):
     min_geometry_confidence: float = Field(0.15, ge=0.0, le=1.0)
     output_exposure: float = Field(1.0, ge=0.0)
     edge_aware_base: bool = True
-    renderer_mode: Literal["auto", "ratio", "intrinsic", "hybrid_neural"] = "auto"
+    renderer_mode: Literal["auto", "ratio", "intrinsic", "hybrid_neural", "forward"] = "auto"
     detail_preservation_mode: Literal["baseline", "f3", "wavelet"] = "baseline"
     detail_lock_strength: float = Field(0.95, ge=0.0, le=1.0)
     preserve_source_lighting: bool = False
@@ -129,6 +131,14 @@ class EngineSettingsSchema(BaseModel):
     indirect_bounce_radius: float = Field(24.0, gt=0.0)
     filmic_highlight_rolloff: bool = False
     refine_depth_edges: bool = False
+    normal_depth_fusion: bool = False
+    clean_depth_skirt: bool = False
+    shadow_marcher: Literal["legacy", "hiz"] = "legacy"
+    ssss_enabled: bool = False
+    ssss_transmission: bool = False
+    ssr_enabled: bool = False
+    ssr_strength: float = Field(0.65, ge=0.0, le=1.0)
+    ssr_steps: int = Field(32, ge=4, le=256)
     atmosphere_density: float = Field(0.0, ge=0.0)
     atmosphere_color: Optional[tuple[float, float, float]] = None
     color_transfer_strength: float = Field(1.0, ge=0.0, le=1.0)
@@ -152,6 +162,8 @@ class EngineSettingsSchema(BaseModel):
 
 
 class RelightRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
     source_calibration: Optional[SourceCalibrationSchema] = None
     source_illumination: Optional[SourceIlluminationSchema] = None
     target_rig: TargetRigSchema

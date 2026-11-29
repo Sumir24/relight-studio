@@ -11,7 +11,7 @@ from typing import Any
 
 import numpy as np
 
-from .contracts import SceneBuffers
+from .contracts import CameraModel, SceneBuffers
 
 
 def _percentile(values: np.ndarray, q: float) -> float | None:
@@ -259,11 +259,11 @@ def evaluate_preservation(
         if trans_count > 0:
             trans_max = float(np.max(abs_diff[trans_bool]))
 
-    alpha_preserved = True
+    alpha_preserved = scene.alpha_mask is None
     if target_alpha is not None and scene.alpha_mask is not None:
-        alpha_preserved = bool(np.allclose(target_alpha, scene.alpha_mask, atol=1e-6))
+        alpha_preserved = bool(target_alpha.shape == scene.alpha_mask.shape and np.allclose(target_alpha, scene.alpha_mask, atol=1e-6))
     elif target_alpha is not None and scene.alpha_mask is None:
-        alpha_preserved = bool(np.allclose(target_alpha, 1.0, atol=1e-6))
+        alpha_preserved = bool(target_alpha.shape == scene.shape and np.allclose(target_alpha, 1.0, atol=1e-6))
 
     unlit_bool = np.asarray(scene.lightable_mask, dtype=np.float32) <= 1e-6
     unlit_max = float(np.max(abs_diff[unlit_bool])) if np.any(unlit_bool) else None
@@ -297,7 +297,7 @@ def evaluate_preservation(
     }
 
 
-def evaluate_scene_buffers(scene: SceneBuffers) -> dict[str, Any]:
+def evaluate_scene_buffers(scene: SceneBuffers, *, camera: CameraModel | None = None) -> dict[str, Any]:
     """Validate buffers and report structural readiness, not perceptual accuracy."""
     scene.validate()
     h, w = scene.shape
@@ -505,6 +505,19 @@ def evaluate_scene_buffers(scene: SceneBuffers) -> dict[str, Any]:
     if not np.isfinite(scene.rgb_srgb).all():
         errors.append("RGB contains non-finite values.")
 
+    normal_consistency = None
+    if camera is not None and scene.normals is not None and not errors and np.any(scene.depth > 0):
+        from .geometry import backproject_depth, compute_depth_normal_consistency
+        consistency = compute_depth_normal_consistency(
+            backproject_depth(scene.depth, camera), scene.depth, scene.normals,
+        )
+        normal_consistency = {
+            key: consistency[key]
+            for key in ("mean_angle_deg", "p95_angle_deg", "disagreement_fraction")
+        }
+        if normal_consistency["disagreement_fraction"] > 0.25:
+            warnings.append("More than 25% of supported normals disagree with depth by over 35 degrees; review geometry before relighting.")
+
     # This is a structural gate only. It does not certify geometric correctness.
     readiness_reasons: list[str] = []
     if valid_depth_fraction < 0.80:
@@ -570,6 +583,7 @@ def evaluate_scene_buffers(scene: SceneBuffers) -> dict[str, Any]:
         },
         "geometry": {
             "normals": normals_report,
+            "depth_normal_consistency": normal_consistency,
             "geometry_confidence_mean": geometry_confidence_mean,
             "geometry_confidence_below_0_2_fraction": (
                 float(np.mean(geometry_conf < 0.2))

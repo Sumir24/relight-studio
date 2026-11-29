@@ -8,16 +8,18 @@ import io
 import json
 from pathlib import Path
 from time import perf_counter
-from typing import Any, Callable
+from typing import Any, Callable, Literal
 import uuid
 
 from fastapi import Depends, FastAPI, File, Form, Header, HTTPException, Query, UploadFile
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse, JSONResponse, Response
+import cv2
 import numpy as np
 from PIL import Image
 
 from ..adapters.registry import available_backends, create_relighter_backend
+from ..adapters.depth_anything_hf import HuggingFaceDepthAnythingV2
 from ..contracts import EngineSettings
 from ..engine import relight
 from ..geometry import place_point_light_at_uv, place_studio_light
@@ -135,9 +137,12 @@ def create_app(config: ServerConfig | None = None) -> FastAPI:
     async def analyze_scene(
         file: UploadFile = File(...),
         scene_id: str | None = Form(default=None),
-        hfov: float = Form(default=55.0),
+        hfov: float = Form(default=55.0, gt=1.0, lt=179.0),
         hfov_source: str = Form(default="assumed"),
         near_is_high: bool = Form(default=True),
+        depth_model: str = Form(default=HuggingFaceDepthAnythingV2.DEFAULT_RELATIVE_MODEL),
+        depth_revision: str | None = Form(default=None),
+        depth_conversion: Literal["inverse_depth", "legacy_linear"] = Form(default="inverse_depth"),
         scene_domain: str = Form(default="auto"),
         normal_backend: str = Form(default="marigold_normals"),
         normal_ensemble: int = Form(default=3),
@@ -189,6 +194,9 @@ def create_app(config: ServerConfig | None = None) -> FastAPI:
             "hfov": float(hfov),
             "hfov_source": hfov_source,
             "near_is_high": bool(near_is_high),
+            "depth_model": depth_model,
+            "depth_revision": depth_revision,
+            "depth_conversion": depth_conversion,
             "scene_domain": scene_domain,
             "normal_backend": normal_backend,
             "normal_ensemble": max(1, int(normal_ensemble)),
@@ -407,11 +415,10 @@ def create_app(config: ServerConfig | None = None) -> FastAPI:
                 )
                 material_meta = entry.material_meta
                 result = entry.session.render(target_rig, render_settings)
-                out_alpha = (
-                    entry.session.prev_scene.alpha_mask
-                    if result.rgb_srgb.shape[:2] == entry.session.prev_scene.shape
-                    else entry.session.work_scene.alpha_mask
-                )
+                out_alpha = entry.session.scene.alpha_mask
+                if out_alpha is not None and out_alpha.shape != result.rgb_srgb.shape[:2]:
+                    out_h, out_w = result.rgb_srgb.shape[:2]
+                    out_alpha = cv2.resize(out_alpha, (out_w, out_h), interpolation=cv2.INTER_LINEAR)
         except ValueError as exc:
             raise HTTPException(status_code=400, detail=str(exc)) from exc
 

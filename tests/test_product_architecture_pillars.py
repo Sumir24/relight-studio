@@ -337,14 +337,23 @@ def test_noop_relight_is_identity():
 
 
 def test_mask_edge_continuity():
+    from scipy.ndimage import binary_dilation
+
     scene, cam, src_rig, tgt_rig, _, _ = _make_skin_and_metal_scene()
     sw = compute_skin_likelihood_map(scene.rgb_srgb, scene.semantic_masks, scene.depth, {"metalness": scene.metalness})
     s_off = EngineSettings.studio_3d(skin_fidelity=SkinFidelityParams(enabled=False))
     s_on = EngineSettings.studio_3d(skin_fidelity=SkinFidelityParams(enabled=True))
     res_off = relight(scene, cam, src_rig, tgt_rig, s_off)
     res_on = relight(scene, cam, src_rig, tgt_rig, s_on)
-    # Guard delta across feathered mask boundary (0 < sw < 1) must transition smoothly without a seam/halo
+    # Test mask feathering on continuous surfaces, not across real occlusion
+    # boundaries where corrected geometry must permit discontinuous lighting.
     edge_band = (sw > 0.05) & (sw < 0.95)
+    log_depth = np.log(scene.depth)
+    depth_edges = (
+        (np.abs(np.diff(log_depth, axis=1, prepend=log_depth[:, :1])) >= 0.12)
+        | (np.abs(np.diff(log_depth, axis=0, prepend=log_depth[:1, :])) >= 0.12)
+    )
+    edge_band &= ~binary_dilation(depth_edges, iterations=2)
     assert np.any(edge_band)
     delta = res_on.rgb_srgb - res_off.rgb_srgb
     dx_delta = np.abs(np.diff(delta, axis=1, prepend=delta[:, :1]))

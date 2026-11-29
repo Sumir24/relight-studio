@@ -112,8 +112,8 @@ def detect_sky_horizon_mask(scene) -> np.ndarray:
     h, w = scene.shape
     sky = np.zeros((h, w), dtype=np.float32)
     for k, mask in scene.semantic_masks.items():
-        kl = k.lower()
-        if any(tok in kl for tok in ("sky", "cloud", "heaven")):
+        tokens = set(semantic_key(k).split("_"))
+        if tokens.intersection(("sky", "cloud", "clouds", "heaven")):
             sky = np.maximum(sky, np.clip(np.asarray(mask, dtype=np.float32), 0.0, 1.0))
 
     depth = np.asarray(scene.depth, dtype=np.float32)

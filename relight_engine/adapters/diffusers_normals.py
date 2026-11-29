@@ -30,6 +30,7 @@ class DiffusersNormalAdapter:
         processing_resolution: int | None = None,
         camera_z_toward: bool = True,
         revision: str | None = None,
+        weight_variant: str | None = None,
     ) -> None:
         if num_inference_steps < 1 or ensemble_size < 1:
             raise ValueError("num_inference_steps and ensemble_size must be >= 1.")
@@ -40,6 +41,7 @@ class DiffusersNormalAdapter:
         self.processing_resolution = processing_resolution
         self.camera_z_toward = bool(camera_z_toward)
         self.revision = revision
+        self.weight_variant = weight_variant
         self._torch = None
         self._device: str | None = None
         self._pipe: Any = None
@@ -59,6 +61,8 @@ class DiffusersNormalAdapter:
         kwargs: dict[str, Any] = {"torch_dtype": dtype}
         if self.revision:
             kwargs["revision"] = self.revision
+        if self.weight_variant:
+            kwargs["variant"] = self.weight_variant
         pipe = MarigoldNormalsPipeline.from_pretrained(self.model_id, **kwargs)
         pipe.set_progress_bar_config(disable=True)
         self._pipe = pipe.to(device)
@@ -137,6 +141,8 @@ class DiffusersNormalAdapter:
             confidence=confidence,
             metadata={
                 "model_id": self.model_id,
+                "weight_variant": self.weight_variant,
+                "processing_resolution": self.processing_resolution,
                 "device": self._device,
                 **revision_descriptor(self.revision),
                 "confidence_source": "conservative prior on unit-normal validity; not calibrated uncertainty",

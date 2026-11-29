@@ -164,6 +164,12 @@ python scripts/run_scene_analysis.py \
 
 The example `60` degree FOV is an assumption, not a measured camera property. Select `--near-is-high` or `--far-is-high` only after inspecting the exact depth checkpoint's output polarity.
 
+New CLI and server analyses default to `depth_conversion=inverse_depth` (`--depth-conversion inverse_depth` on the CLI). This keeps inverse depth affine in the raw DA2 prediction before converting to positive camera-Z in relative units `[1, 5]`; it does **not** recover metric scale. The low-level adapter retains its legacy default for compatibility. For a different checkpoint, verify its representation as well as its polarity.
+
+Existing saved scenes are not converted automatically. Reanalyze them to use the corrected geometry, or select `--depth-conversion legacy_linear` to reproduce the old conversion. A render request cannot repair already-normalized depth: `disparity_inversion_depth=True` now raises an error instead of silently doing nothing.
+
+The analysis saves `depth_raw.npy` with the original float prediction and records conversion version, polarity, raw/output ranges, FOV, and model provenance in the manifest. When a camera is supplied, the quality report includes depth-normal angular disagreement; this measures internal consistency, not ground-truth accuracy. Perspective normal-depth fusion weights both sides of its log-depth solve by confidence and disconnects occlusion boundaries.
+
 Manual region labels can override or supplement automatic discovery:
 
 ```bash
@@ -185,7 +191,12 @@ Artifacts include registered depth, normals, confidence, arbitrary `mask_<label>
 
 - **`scripts/run_scene_analysis.py` (CLI)** defaults to `--normal-backend depth_derived` and `--intrinsic-backend none` so standalone/reproducible runs avoid downloading and running multi-GB Marigold diffusion pipelines unless requested. Without intrinsic buffers, `renderer_mode="auto"` falls back to the `ratio` renderer.
 - **FastAPI Server (`POST /v1/scenes/analyze`)** defaults to `normal_backend=marigold_normals` and `intrinsic_backend=marigold_intrinsics_lighting`, producing `albedo`, `source_shading`, and `non_diffuse_residual` so `renderer_mode="auto"` uses the `intrinsic` renderer out of the box.
+- The server accepts `depth_model`, `depth_revision`, and `depth_conversion` as analysis form fields. Unknown relight request/settings fields are rejected with HTTP 422 rather than ignored. `forward` remains experimental and requires albedo; it is not an original-image-preservation guarantee.
 - To run the CLI with the full server stack, pass `--normal-backend marigold_normals --intrinsic-backend marigold_intrinsics_lighting`.
+- On memory-constrained accelerators, `--segmentation-device cpu` runs DINO/SAM2 on CPU while the other analysis stages keep using `--device`. This changes the execution device, not the models or image resolution.
+- For Marigold checkpoints that publish half-precision variants, `--diffusion-variant fp16 --diffusion-resolution 512` reduces download size and inference memory. The processing resolution limits estimated detail, but saved buffers and renders retain the original image dimensions. These options are recorded in the inference manifest.
+
+`RelightSession.render()` and `relight()` now use one renderer, sharing content-keyed geometry, preview, fusion, and intrinsic caches. Session settings changes take effect on the next render, including preview resolution and scattering/reflection controls. Preview geometry uses co-located nearest-surface samples rather than averaging foreground/background depth; subpixel structures still require adequate analysis and preview resolution.
 
 ## Current model candidates and license screening
 
