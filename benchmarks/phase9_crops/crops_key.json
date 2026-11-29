@@ -1,0 +1,32 @@
+{
+  "face_cheek_portrait_red_point_mps_blinded.png": {
+    "layout": "SRC | OPT_A | OPT_B",
+    "OPT_A": "baseline",
+    "OPT_B": "phase9"
+  },
+  "face_skin_human_pale_closeup_mps_blinded.png": {
+    "layout": "SRC | OPT_A | OPT_B",
+    "OPT_A": "phase9",
+    "OPT_B": "baseline"
+  },
+  "hands_knit_human_sweater_hands_mps_blinded.png": {
+    "layout": "SRC | OPT_A | OPT_B",
+    "OPT_A": "phase9",
+    "OPT_B": "baseline"
+  },
+  "dark_cloth_pinstripe_two_lights_mps_blinded.png": {
+    "layout": "SRC | OPT_A | OPT_B",
+    "OPT_A": "phase9",
+    "OPT_B": "baseline"
+  },
+  "chrome_sculpt_chrome_sculpture_mps_blinded.png": {
+    "layout": "SRC | OPT_A | OPT_B",
+    "OPT_A": "phase9",
+    "OPT_B": "baseline"
+  },
+  "chrome_dragon_chrome_star_mps_blinded.png": {
+    "layout": "SRC | OPT_A | OPT_B",
+    "OPT_A": "baseline",
+    "OPT_B": "phase9"
+  }
+}
