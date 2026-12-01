@@ -567,7 +567,7 @@ def run_scene_relight(
     out = save_image(output_path, result.rgb_srgb, alpha_mask=scene.alpha_mask)
     relative_depth_point_area = (
         scene.depth_kind == "relative"
-        and any(light.kind in ("point", "area") for light in target_rig.lights)
+        and any(light.kind in ("point", "area", "spot", "ring") for light in target_rig.lights)
     )
     report = {
         "status": "rendered_with_explicit_user_calibration",

@@ -5,7 +5,7 @@ import math
 import numpy as np
 
 DepthKind = Literal['metric', 'relative']
-LightKind = Literal['directional', 'point', 'area', 'spot']
+LightKind = Literal['directional', 'point', 'area', 'spot', 'rim', 'hemisphere', 'ring']
 RendererMode = Literal['auto', 'ratio', 'intrinsic', 'forward', 'hybrid_neural']
 ToneMappingMode = Literal['legacy', 'aces', 'agx']
 DetailPreservationMode = Literal['baseline', 'f3', 'wavelet']
@@ -228,7 +228,7 @@ class Light:
     def validate(self) -> None:
         if not self.name.strip():
             raise ValueError('Light name cannot be empty.')
-        if self.kind not in ('directional', 'point', 'area', 'spot'):
+        if self.kind not in ('directional', 'point', 'area', 'spot', 'rim', 'hemisphere', 'ring'):
             raise ValueError(f'Unsupported light kind: {self.kind}')
         if self.intensity_mode not in ('artistic', 'physical'):
             raise ValueError("Light intensity_mode must be 'artistic' or 'physical'.")
@@ -248,13 +248,13 @@ class Light:
         color = np.asarray(self.color, dtype=np.float64)
         if color.shape != (3,) or not np.isfinite(color).all() or np.any(color < 0):
             raise ValueError('Light color must be a finite non-negative linear RGB triple.')
-        if self.kind == 'directional':
+        if self.kind in ('directional', 'rim', 'hemisphere'):
             if self.direction is None:
                 raise ValueError('Directional light requires direction.')
             direction = np.asarray(self.direction, dtype=np.float64)
             if direction.shape != (3,) or not np.isfinite(direction).all() or np.linalg.norm(direction) < 1e-8:
                 raise ValueError('Directional light direction must be a finite non-zero 3-vector.')
-        if self.kind in ('point', 'area', 'spot'):
+        if self.kind in ('point', 'area', 'spot', 'ring'):
             if self.position is None:
                 raise ValueError(f'{self.kind} light requires position.')
             position = np.asarray(self.position, dtype=np.float64)
@@ -266,15 +266,17 @@ class Light:
             direction = np.asarray(self.direction, dtype=np.float64)
             if direction.shape != (3,) or not np.isfinite(direction).all() or np.linalg.norm(direction) < 1e-8:
                 raise ValueError('Spotlight direction must be a finite non-zero 3-vector.')
-        if self.kind == 'area' and self.direction is not None:
+        if self.kind in ('area', 'ring') and self.direction is not None:
             direction = np.asarray(self.direction, dtype=np.float64)
             if direction.shape != (3,) or not np.isfinite(direction).all() or np.linalg.norm(direction) < 1e-8:
                 raise ValueError('Area light direction must be a finite non-zero 3-vector when set.')
         area_size = np.asarray(self.area_size, dtype=np.float64)
         if area_size.shape != (2,) or not np.isfinite(area_size).all() or np.any(area_size < 0):
             raise ValueError('Area-light dimensions must be a finite non-negative pair.')
-        if self.kind == 'area' and (not isinstance(self.samples, int) or self.samples < 1):
-            raise ValueError('Area light samples must be an integer >= 1.')
+        if self.kind in ('area', 'ring') and (not isinstance(self.samples, int) or self.samples < 1):
+            raise ValueError('Area and ring light samples must be a positive integer.')
+        if self.kind == 'ring' and self.radius <= 0:
+            raise ValueError('Ring light requires a positive radius.')
 
 
 @dataclass(frozen=True)
@@ -344,8 +346,11 @@ class LightingRig:
     lights: Tuple[Light, ...] = ()
     ambient_ground_color: Optional[Tuple[float, float, float]] = None
     environment: Optional[EnvironmentLight] = None
+    confidence: float = field(default=1.0, compare=False)
 
     def validate(self) -> None:
+        if not np.isfinite(self.confidence) or not 0 <= self.confidence <= 1:
+            raise ValueError('Lighting rig confidence must be in [0, 1].')
         _finite_scalar('Ambient strength', self.ambient_strength)
         if self.ambient_strength < 0:
             raise ValueError('Ambient strength cannot be negative.')

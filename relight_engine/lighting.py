@@ -46,6 +46,9 @@ def _area_samples(
     up_axis /= max(float(np.linalg.norm(up_axis)), 1e-8)
 
     eff_samples = max(int(light.samples), int(min_samples)) if int(min_samples) > 0 else int(light.samples)
+    if light.kind == 'ring':
+        angles = np.linspace(0, 2 * np.pi, max(3, eff_samples), endpoint=False)
+        return [center + light.radius * (np.cos(a) * right + np.sin(a) * up_axis) for a in angles]
     if eff_samples <= 1:
         return [center]
 
@@ -750,6 +753,12 @@ def _light_contribution(scene: SceneBuffers, camera: CameraModel, points: np.nda
     # Energy sharing between diffuse and Fresnel specular + grazing clearcoat transmission.
     diffuse_energy = np.clip(1.0 - 0.88 * metalness, 0.08, 1.0).astype(np.float32)[..., None]
     diffuse_energy = diffuse_energy * (1.0 - 0.5 * np.clip(spec_level, 0.0, 0.35)[..., None])
+    if light.kind == 'hemisphere':
+        axis = _normalize(np.asarray(light.direction, np.float32))
+        cosine = np.clip(normals @ axis, -1, 1)
+        weight = 0.5 * (1.0 + cosine) * (scene.depth > 0)
+        diffuse = color * (weight * light.strength)[..., None] * diffuse_energy
+        return diffuse, np.zeros_like(diffuse), np.ones((h, w), np.float32)
     has_coat = bool(np.any(clearcoat > 1e-4))
     has_sss = bool(np.any(subsurface > 1e-4)) and os.environ.get("RELIGHT_ABLATE_NO_SSS_WRAP") != "1"
     view = _normalize(-points)
@@ -762,17 +771,20 @@ def _light_contribution(scene: SceneBuffers, camera: CameraModel, points: np.nda
 
     eff_strength = (
         float(light.strength) / math.pi
-        if (light.intensity_mode == 'physical' and light.kind in ('point', 'area', 'spot'))
+        if (light.intensity_mode == 'physical' and light.kind in ('point', 'area', 'spot', 'ring'))
         else float(light.strength)
     )
     eff_radius = float(light.radius)
+    if light.kind == 'ring':
+        eff_radius = 0.0  # The sampled circumference provides the spread.
     if light.kind == 'area':
         eff_radius = max(eff_radius, 0.35 * math.hypot(float(light.area_size[0]), float(light.area_size[1])))
 
     spot_dir = None
     spot_cos_in = 1.0
     spot_cos_out = -1.0
-    if light.kind == 'directional':
+    directional = light.kind in ('directional', 'rim')
+    if directional:
         toward = np.asarray(light.direction, np.float32)
         toward /= max(float(np.linalg.norm(toward)), 1e-8)
         dirs = [np.broadcast_to(toward, (h, w, 3))]
@@ -815,7 +827,7 @@ def _light_contribution(scene: SceneBuffers, camera: CameraModel, points: np.nda
         if has_coat and clearcoat_roughness is not None:
             clearcoat_roughness = _specular_aa_roughness(clearcoat_roughness, normals)
     for d, pos in zip(dirs, positions):
-        if light.kind == 'directional':
+        if directional:
             dist = None
         else:
             dist = np.linalg.norm(pos - points, axis=-1)
@@ -829,8 +841,11 @@ def _light_contribution(scene: SceneBuffers, camera: CameraModel, points: np.nda
         if use_burley:
             burley_f = _burley_diffuse_factor(normals, view, d, roughness)
             ndotl_diffuse = (ndotl_diffuse * burley_f).astype(np.float32)
-        if light.kind == 'directional':
+        if directional:
             attenuation = np.full((h, w), eff_strength, np.float32)
+            if light.kind == 'rim':
+                view_cosine = np.clip(np.sum(normals * view, axis=-1), 0, 1)
+                attenuation *= (1.0 - view_cosine) ** 2
         else:
             assert dist is not None
             attenuation = _relative_point_attenuation(
@@ -856,24 +871,19 @@ def _light_contribution(scene: SceneBuffers, camera: CameraModel, points: np.nda
                     depth_confidence=cv2.resize(scene.depth_confidence, (ws, hs), interpolation=cv2.INTER_AREA),
                     lightable_mask=cv2.resize(scene.lightable_mask, (ws, hs), interpolation=cv2.INTER_AREA),
                     depth_kind=scene.depth_kind,
-                    semantic_masks={
-                        k: cv2.resize(m, (ws, hs), interpolation=cv2.INTER_AREA)
-                        for k, m in scene.semantic_masks.items()
-                        if any(t in k.lower() for t in ("sky", "cloud", "heaven"))
-                    },
                 )
                 cam_s = CameraModel(
                     camera.fx * (ws / float(w)),
                     camera.fy * (hs / float(h)),
-                    camera.cx * (ws / float(w)),
-                    camera.cy * (hs / float(h)),
+                    (camera.cx + 0.5) * (ws / float(w)) - 0.5,
+                    (camera.cy + 0.5) * (hs / float(h)) - 0.5,
                 )
                 pts_s = cv2.resize(points, (ws, hs), interpolation=cv2.INTER_NEAREST)
                 nrm_s = _normalize(cv2.resize(normals, (ws, hs), interpolation=cv2.INTER_NEAREST))
                 pos_s = np.broadcast_to(pos[:1, :1, :], (hs, ws, 3)) if pos is not None else None
                 dir_s = (
                     np.broadcast_to(d[:1, :1, :], (hs, ws, 3))
-                    if (pos is None and light.kind == 'directional')
+                    if (pos is None and directional)
                     else (cv2.resize(d, (ws, hs), interpolation=cv2.INTER_AREA) if pos is None else None)
                 )
                 vis_lo = scene_shadow_visibility(
@@ -885,7 +895,7 @@ def _light_contribution(scene: SceneBuffers, camera: CameraModel, points: np.nda
             else:
                 visibility = scene_shadow_visibility(
                     scene, camera, points, normals, pos,
-                    d if light.kind == 'directional' else None,
+                    d if directional else None,
                     settings, light_radius=eff_radius,
                 )
         else:
@@ -1149,7 +1159,7 @@ def compute_volumetric_beam(
 
     glow = np.zeros((h, w, 3), dtype=np.float32)
     for light in rig.lights:
-        if light.kind not in ("point", "spot", "area") or light.position is None:
+        if light.kind not in ("point", "spot", "area", "ring") or light.position is None:
             continue
         lp = np.asarray(light.position, dtype=np.float32)
         vec = points - lp[None, None, :]
@@ -1245,21 +1255,25 @@ def _evaluate_virtual_studio_reflection(
 
     total_refl = np.zeros((h, w, 3), dtype=np.float32)
     for light in rig.lights:
+        if light.kind == 'hemisphere':
+            continue
         col = np.asarray(light.color, dtype=np.float32)[None, None, :]
         eff_str = (
             float(light.strength) / math.pi
-            if (light.intensity_mode == 'physical' and light.kind in ('point', 'area', 'spot'))
+            if (light.intensity_mode == 'physical' and light.kind in ('point', 'area', 'spot', 'ring'))
             else float(light.strength)
         )
         eff_radius = max(float(light.radius), 0.25)
         if light.kind == 'area':
             eff_radius = max(eff_radius, 0.35 * math.hypot(float(light.area_size[0]), float(light.area_size[1])))
 
-        if light.kind == 'directional':
+        if light.kind in ('directional', 'rim'):
             toward = np.asarray(light.direction, dtype=np.float32)
             toward /= max(float(np.linalg.norm(toward)), 1e-8)
             ldir = np.broadcast_to(toward, (h, w, 3))
             atten = np.full((h, w), eff_str, dtype=np.float32)
+            if light.kind == 'rim':
+                atten *= (1.0 - ndotv) ** 2
             ang_light = 0.18
         else:
             lp = np.asarray(light.position, dtype=np.float32)

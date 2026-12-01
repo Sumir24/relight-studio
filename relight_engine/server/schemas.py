@@ -18,7 +18,7 @@ class SourceCalibrationSchema(BaseModel):
 class LightSchema(BaseModel):
     name: Optional[str] = None
     light_id: Optional[str] = None
-    kind: Literal["directional", "point", "area", "spot"]
+    kind: Literal["directional", "point", "area", "spot", "rim", "hemisphere", "ring"]
     strength: float = Field(1.0, ge=0.0)
     color: Optional[tuple[float, float, float]] = None
     color_temperature_kelvin: Optional[float] = Field(None, ge=1000.0, le=40000.0)

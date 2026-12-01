@@ -114,6 +114,7 @@ def test_landscape_scale_detection_places_light_above_ridges_and_suppresses_vall
         depth_kind="relative",
         semantic_masks={"clear_blue_sky": sky, "majestic_mountains": mtn, "person": hiker},
     )
+    scene.depth_confidence[sky > 0.5] = 0
     info = classify_scene_scale(scene)
     assert info["is_landscape"] is True
 

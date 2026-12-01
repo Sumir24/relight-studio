@@ -230,10 +230,12 @@ def compute_ssss_transmission(
 
     total = np.zeros((h, w, 3), dtype=np.float32)
     for light in rig.lights:
+        if light.kind in ("hemisphere", "rim"):
+            continue
         col = np.asarray(light.color, dtype=np.float32)[None, None, :]
         eff_str = (
             float(light.strength) / math.pi
-            if (light.intensity_mode == "physical" and light.kind in ("point", "area", "spot"))
+            if (light.intensity_mode == "physical" and light.kind in ("point", "area", "spot", "ring"))
             else float(light.strength)
         )
         if light.kind == "directional":

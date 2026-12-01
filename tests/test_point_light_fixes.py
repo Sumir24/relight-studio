@@ -36,8 +36,8 @@ def test_estimate_source_illumination_stays_front_hemisphere_on_flat_wall_and_gr
         source_shading=shading,
     )
     si_wall = estimate_source_illumination(scene_wall, normals)
-    assert len(si_wall.lights) >= 1
-    assert si_wall.lights[0].direction[2] <= -0.15
+    assert si_wall.lights == ()
+    assert si_wall.confidence == 0.0
 
     # Ground-dominated scene (80% flat upward ground + 20% vertical subject facing camera)
     normals_g = np.zeros((h, w, 3), dtype=np.float32)
@@ -57,7 +57,7 @@ def test_estimate_source_illumination_stays_front_hemisphere_on_flat_wall_and_gr
         source_shading=sh_g,
     )
     si_g = estimate_source_illumination(scene_g, normals_g)
-    assert si_g.lights[0].direction[2] <= -0.15
+    assert all(light.direction[2] <= -0.15 for light in si_g.lights)
 
 
 def test_place_point_light_at_uv_clamps_in_front_of_foreground_subject():
@@ -108,6 +108,7 @@ def test_sky_horizon_mask_blocks_mountain_shadow_halos_and_sky_tinting():
         geometry_confidence=np.ones((h, w), np.float32),
         semantic_masks={"clear_blue_sky": sky_mask_in},
     )
+    scene.depth_confidence[sky_mask_in > 0.5] = 0
     detected_sky = detect_sky_horizon_mask(scene)
     assert float(detected_sky[4, 10]) > 0.9
 

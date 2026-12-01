@@ -233,7 +233,8 @@ def test_shadow_integrity():
             Light(
                 "side_key",
                 "point",
-                position=(-1.6, 0.0, 0.7),
+                # At receiver Z=1.95, the ray through the block center lands near x=36.
+                position=(-0.35, 0.0, 0.7),
                 strength=3.0,
                 radius=0.18,
                 casts_shadows=True,

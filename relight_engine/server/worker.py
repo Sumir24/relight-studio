@@ -45,24 +45,31 @@ def default_scene_analyzer(
     on_progress: Callable[[str, float], None],
 ) -> None:
     """Invoke the canonical scene analysis pipeline in a clean subprocess to guarantee device cleanup."""
+    model_python = ROOT_DIR / ".venv-models312" / "bin" / "python"
     cmd = [
-        sys.executable,
+        str(model_python) if model_python.is_file() else sys.executable,
         str(ANALYZE_SCRIPT),
         "--image", str(image_path),
         "--out", str(out_dir),
         "--device", device,
-        "--hfov", str(options.get("hfov", 55.0)),
         "--hfov-source", str(options.get("hfov_source", "assumed")),
-        "--near-is-high" if options.get("near_is_high", True) else "--far-is-high",
+        "--geometry-backend", str(options.get("geometry_backend") or ("depth_anything" if options.get("hfov") is not None else "moge2_large")),
         "--depth-conversion", str(options.get("depth_conversion", "inverse_depth")),
         "--scene-domain", str(options.get("scene_domain", "auto")),
-        "--normal-backend", str(options.get("normal_backend", "marigold_normals")),
+        "--normal-backend", str(options.get("normal_backend", "depth_derived")),
         "--normal-ensemble", str(options.get("normal_ensemble", 3)),
-        "--intrinsic-backend", str(options.get("intrinsic_backend", "marigold_intrinsics_lighting")),
+        "--intrinsic-backend", str(options.get("intrinsic_backend", "none")),
         "--intrinsic-ensemble", str(options.get("intrinsic_ensemble", 3)),
-        "--material-backend", str(options.get("material_backend", "marigold_intrinsics_appearance")),
+        "--material-backend", str(options.get("material_backend", "none")),
         "--material-ensemble", str(options.get("material_ensemble", 3)),
     ]
+    if options.get("hfov") is not None:
+        cmd.extend(["--hfov", str(options["hfov"])])
+    for key in ("soft_matting", "material_descriptions"):
+        if options.get(key):
+            cmd.append("--" + key.replace("_", "-"))
+    if options.get("hfov") is not None:
+        cmd.append("--near-is-high" if options.get("near_is_high", True) else "--far-is-high")
     for key in ("depth_model", "depth_revision"):
         if options.get(key):
             cmd.extend([f"--{key.replace('_', '-')}", str(options[key])])
@@ -179,6 +186,8 @@ class AnalysisQueue:
         sid = validate_scene_id(scene_id)
         job_id = f"job_{uuid.uuid4().hex[:12]}"
         input_sha = hashlib.sha256(image_path.read_bytes()).hexdigest() if image_path.is_file() else None
+        options = {**options, "_analysis_pipeline_version": "moge2-region-confidence-v1"}
+        out_dir = self.store.scene_dir_for(sid)
         job = AnalysisJob(
             job_id=job_id,
             scene_id=sid,
@@ -189,9 +198,14 @@ class AnalysisQueue:
             options=dict(options),
         )
         with self._lock:
+            latest = next((j for j in reversed(tuple(self._jobs.values())) if j.scene_id == sid), None)
+            if latest is not None and input_sha is not None and latest.input_sha256 == input_sha and latest.options == options:
+                if latest.status in ("queued", "running"):
+                    return latest
+                if latest.status == "ready" and all((out_dir / name).is_file() for name in ("scene_manifest.json", "scene_buffers.npz")):
+                    return latest
             self._jobs[job_id] = job
             self._persist_job(job)
-        out_dir = self.store.scene_dir_for(sid)
         out_dir.mkdir(parents=True, exist_ok=True)
         self._executor.submit(self._run_job, job, image_path, out_dir, options)
         return job

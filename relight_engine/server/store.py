@@ -154,6 +154,7 @@ class SceneStore:
             "source_rig": {
                 "ambient_color": [float(c) for c in source_rig.ambient_color],
                 "ambient_strength": float(source_rig.ambient_strength),
+                "confidence": float(source_rig.confidence),
                 "lights": [
                     {
                         "light_id": l.light_id,

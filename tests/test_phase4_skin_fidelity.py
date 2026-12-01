@@ -138,8 +138,8 @@ def test_skin_material_fill_only_populates_missing_channels():
     assert filled_p.subsurface is not None and abs(float(filled_p.subsurface[10, 10]) - 0.30) < 1e-5
 
 
-def test_ratio_mode_skin_fidelity_and_non_skin_invariance():
-    """Phase 4 skin fidelity reduces skin over-brightening & lap_rms inflation in ratio mode while keeping non-skin exact."""
+def test_legacy_skin_fidelity_switch_is_inert_in_ratio_renderer():
+    """Stored presets with the legacy switch use the shared renderer."""
     h, w = 64, 96
     cam = CameraModel(90.0, 90.0, w / 2.0, h / 2.0)
     yy, xx = np.mgrid[0:h, 0:w].astype(np.float32)
@@ -196,19 +196,10 @@ def test_ratio_mode_skin_fidelity_and_non_skin_invariance():
     res_off = relight(scene, cam, src_rig, tgt_rig, s_off)
     res_on = relight(scene, cam, src_rig, tgt_rig, s_on)
 
-    assert float(np.mean(res_on.rgb_srgb[skin_reg])) <= float(np.mean(res_off.rgb_srgb[skin_reg]))
-    skin_interior = r2_s <= 0.72
-    lap_off = _lap_rms(res_off.rgb_srgb, skin_interior) / max(_lap_rms(scene.rgb_srgb, skin_interior), 1e-6)
-    lap = _lap_rms(res_on.rgb_srgb, skin_interior) / max(_lap_rms(scene.rgb_srgb, skin_interior), 1e-6)
-    assert lap <= lap_off
-    assert 0.85 <= lap <= 1.15
-
-    sw = compute_skin_likelihood_map(scene.rgb_srgb, scene.semantic_masks, scene.depth, {"metalness": metalness})
-    non_skin = sw == 0.0
-    assert float(np.max(np.abs(res_on.rgb_srgb[non_skin] - res_off.rgb_srgb[non_skin]))) < 1e-4
+    np.testing.assert_array_equal(res_on.rgb_srgb, res_off.rgb_srgb)
 
     # Session parity check in ratio mode
     sess = prepare_relight_session(scene, cam, src_rig, s_on)
     res_sess = sess.render(tgt_rig, s_on)
     assert res_sess.metrics["renderer_mode"] == "ratio"
-    assert float(np.mean(res_sess.rgb_srgb[skin_reg])) <= float(np.mean(res_off.rgb_srgb[skin_reg]))
+    np.testing.assert_array_equal(res_sess.rgb_srgb, res_off.rgb_srgb)

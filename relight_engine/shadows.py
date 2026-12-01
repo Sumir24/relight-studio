@@ -179,6 +179,20 @@ def ray_visibility(points: np.ndarray, normals: np.ndarray, depth: np.ndarray,
     direction = to_light / np.maximum(norm_len, 1e-8)
     base_bias = settings.shadow_bias_metric if depth_kind == 'metric' else settings.shadow_bias_relative
     depth_f32 = depth.astype(np.float32, copy=False)
+    if np.any(depth_f32 == 0.0):
+        invalid_support = (depth_f32 == 0.0).astype(np.float32)
+    else:
+        invalid_support = None
+
+    def sample_depth(x, y):
+        linear = cv2.remap(depth_f32, x, y, cv2.INTER_LINEAR, borderMode=cv2.BORDER_CONSTANT, borderValue=0)
+        if invalid_support is None:
+            return linear
+        missing = cv2.remap(invalid_support, x, y, cv2.INTER_LINEAR, borderMode=cv2.BORDER_CONSTANT, borderValue=0)
+        if np.any(missing > 0):
+            nearest = cv2.remap(depth_f32, x, y, cv2.INTER_NEAREST, borderMode=cv2.BORDER_CONSTANT, borderValue=0)
+            return np.where(missing > 0, nearest, linear)
+        return linear
     if depth_kind == 'relative':
         valid_d = depth_f32 > 0
         if np.any(valid_d):
@@ -328,8 +342,7 @@ def ray_visibility(points: np.ndarray, normals: np.ndarray, depth: np.ndarray,
                     inv_z = np.float32(1.0) / safe_z
                     map_x = fx * (ox + dx * step) * inv_z + cx
                     map_y = cy - fy * (oy + dy * step) * inv_z
-                    sampled = cv2.remap(depth_f32, map_x, map_y, cv2.INTER_LINEAR,
-                                        borderMode=cv2.BORDER_CONSTANT, borderValue=0)
+                    sampled = sample_depth(map_x, map_y)
                     inside = (
                         (map_x >= 1.0) & (map_x < (w - 1))
                         & (map_y >= 1.0) & (map_y < (h - 1))
@@ -400,10 +413,7 @@ def ray_visibility(points: np.ndarray, normals: np.ndarray, depth: np.ndarray,
                     my = cy - fy * (oy_m + dy_m * step) * inv_z
                     mx_buf[:n_pts] = mx
                     my_buf[:n_pts] = my
-                    sampled = cv2.remap(
-                        depth_f32, mx_buf.reshape(rows_blk, w), my_buf.reshape(rows_blk, w),
-                        cv2.INTER_LINEAR, borderMode=cv2.BORDER_CONSTANT, borderValue=0,
-                    ).ravel()[:n_pts]
+                    sampled = sample_depth(mx_buf.reshape(rows_blk, w), my_buf.reshape(rows_blk, w)).ravel()[:n_pts]
                     vis_m, blk_m, pen_m, bd_m = _evaluate_masked_step(
                         mx, my, qz, step, sampled, bias_m, inv_sw_m, vis_m, blk_m, pen_m, bd_m,
                     )
@@ -512,10 +522,7 @@ def ray_visibility(points: np.ndarray, normals: np.ndarray, depth: np.ndarray,
                     my = cy - fy * (oy_m + dy_m * st) * inv_z
                     mx_buf[:n_pts] = mx
                     my_buf[:n_pts] = my
-                    sampled = cv2.remap(
-                        depth_f32, mx_buf.reshape(rows_blk, w), my_buf.reshape(rows_blk, w),
-                        cv2.INTER_LINEAR, borderMode=cv2.BORDER_CONSTANT, borderValue=0,
-                    ).ravel()[:n_pts]
+                    sampled = sample_depth(mx_buf.reshape(rows_blk, w), my_buf.reshape(rows_blk, w)).ravel()[:n_pts]
                     vis_m, blk_m, pen_m, bd_m = _evaluate_masked_step(
                         mx, my, qz, st, sampled, bias_m, inv_sw_m, vis_m, blk_m, pen_m, bd_m,
                     )
@@ -728,11 +735,7 @@ def scene_shadow_visibility(scene: SceneBuffers, camera: CameraModel, points: np
     h, w = scene.depth.shape
     org_mask = np.zeros((h, w), dtype=np.float32)
     if scene.subsurface is not None and not bool(scene.material_metadata.get("skin_subsurface_auto", False)):
-        org_mask = np.maximum(org_mask, np.clip(np.asarray(scene.subsurface, dtype=np.float32) * 2.0, 0.0, 1.0))
-    if scene.semantic_masks:
-        for mk, mv in scene.semantic_masks.items():
-            if any(t in mk.lower() for t in ("hand", "finger", "skin", "palm", "wrist")):
-                org_mask = np.maximum(org_mask, np.clip(np.asarray(mv, dtype=np.float32), 0.0, 1.0))
+        org_mask = np.clip(np.asarray(scene.subsurface, dtype=np.float32) * 2.0, 0.0, 1.0)
     org_arg = org_mask if np.any(org_mask > 1e-3) else None
 
     r_subj = None

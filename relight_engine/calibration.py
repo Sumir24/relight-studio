@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 import math
 import numpy as np
 
@@ -191,6 +191,7 @@ class SourceIllumination:
             lights=tuple(norm_lights),
             ambient_ground_color=g_col,  # type: ignore[arg-type]
             environment=self.environment,
+            confidence=self.confidence,
         )
         rig.validate()
         return rig
@@ -261,11 +262,13 @@ def estimate_source_illumination(
     y_src = np.maximum(luminance(src_lin), eps)
 
     sh_in = source_shading if source_shading is not None else scene.source_shading
-    if sh_in is not None:
+    reconstruction = compute_intrinsic_reconstruction_error(scene)
+    use_intrinsic = reconstruction is None or reconstruction["high_error_fraction"] < 0.5
+    if sh_in is not None and (source_shading is not None or use_intrinsic):
         obs_sh = np.asarray(sh_in, dtype=np.float32)
         if obs_sh.ndim == 2:
             obs_sh = np.repeat(obs_sh[..., None], 3, axis=-1)
-    elif scene.albedo is not None:
+    elif scene.albedo is not None and use_intrinsic:
         alb_lin = np.maximum(srgb_to_linear(scene.albedo), 0.04)
         obs_sh = np.clip(src_lin / alb_lin, 0.02, 4.0).astype(np.float32)
     else:
@@ -288,6 +291,8 @@ def estimate_source_illumination(
         weights *= np.clip(scene.geometry_confidence.astype(np.float64), 0.0, 1.0)
     if scene.material_confidence is not None:
         weights *= np.where(scene.material_confidence >= 0.25, np.clip(scene.material_confidence, 0.0, 1.0), 0.05)
+    if scene.metalness is not None:
+        weights *= np.where(scene.metalness >= 0.6, 0.0, 1.0)
 
     # Down-weight suspected emissive/glare outliers relative to albedo-implied brightness.
     obs_y = luminance(obs_sh)
@@ -298,8 +303,11 @@ def estimate_source_illumination(
 
     fit_mask = weights > 0.05
     if np.sum(fit_mask) < 16:
-        fit_mask = scene.depth > 0
-        weights = np.ones(scene.shape, dtype=np.float64)
+        return SourceIllumination(
+            confidence=0.0,
+            provenance={"source": "neutral_ambient_fallback", "reviewed": False,
+                        "reason": "insufficient_reliable_pixels"},
+        )
 
     nx, ny, nz = normals[..., 0], normals[..., 1], normals[..., 2]
     # Inverse-density stratification over (nx, ny) bins prevents large flat walls/floors
@@ -357,6 +365,10 @@ def estimate_source_illumination(
     r2 = float(np.clip(1.0 - ss_res / max(ss_tot, 1e-6), 0.0, 1.0))
     rmse_rel = float(np.sqrt(ss_res / max(float(np.sum(w_pts)), eps)) / max(float(np.mean(mean_y)), eps))
     fit_conf = float(np.clip(0.55 * r2 + 0.45 * math.exp(-rmse_rel * 1.5), 0.05, 0.98))
+    normal_spread = float(np.sqrt(np.sum(np.var(n_pts, axis=0))))
+    fit_conf *= min(1.0, normal_spread / 0.25)
+    if (sh_in is None and scene.albedo is None) or (source_shading is None and not use_intrinsic):
+        fit_conf = min(fit_conf, 0.55)
 
     # Extract dominant front-hemisphere key light & ambient from NNLS lobe decomposition.
     dc = np.maximum(dome_weights_rgb[0], 0.08)
@@ -379,17 +391,34 @@ def estimate_source_illumination(
     key_str = float(np.clip(total_dir_energy / max(dc_lum, 0.20), 0.15, 2.5))
     amb_str = float(np.clip(dc_lum * 0.55, 0.15, 1.5))
 
+    lights = ()
+    if total_dir_energy > 1e-4:
+        lights = (Light(
+            name="estimated_source_key",
+            kind="directional",
+            direction=tuple(float(x) for x in key_dir),
+            color=tuple(float(x) for x in key_color_norm),  # type: ignore[arg-type]
+            strength=key_str,
+            casts_shadows=False,
+        ),)
+        # Keep a separated, substantial lobe rather than folding it into the key.
+        candidates = np.where((dome_mat @ key_dir) < 0.40, lobe_w_lum, 0.0)
+        other = int(np.argmax(candidates))
+        fraction = float(candidates[other] / total_dir_energy)
+        if fraction >= 0.25:
+            first_energy = lobe_w_lum.copy()
+            first_energy[other] = 0
+            first_dir = first_energy @ dome_mat
+            first_dir /= max(float(np.linalg.norm(first_dir)), eps)
+            other_rgb = dome_weights_rgb[1 + other]
+            other_color = other_rgb / max(float(np.max(other_rgb)), eps)
+            lights = (
+                replace(lights[0], direction=tuple(float(x) for x in first_dir), strength=key_str * (1 - fraction)),
+                Light("estimated_source_fill", "directional", color=tuple(float(x) for x in other_color),
+                      direction=tuple(float(x) for x in dome_mat[other]), strength=key_str * fraction, casts_shadows=False),
+            )
     return SourceIllumination(
-        lights=(
-            Light(
-                name="estimated_source_key",
-                kind="directional",
-                direction=tuple(float(x) for x in key_dir),
-                color=tuple(float(x) for x in key_color_norm),  # type: ignore[arg-type]
-                strength=key_str,
-                casts_shadows=False,
-            ),
-        ),
+        lights=lights,
         ambient_color=tuple(float(x) for x in dc_norm),  # type: ignore[arg-type]
         ambient_strength=amb_str,
         sh_coefficients=coeffs.astype(np.float32),
@@ -402,6 +431,7 @@ def estimate_source_illumination(
             "reviewed": False,
             "weighted_r2": r2,
             "relative_rmse": rmse_rel,
+            "normal_spread": normal_spread,
             "low_confidence_warning": fit_conf < 0.45,
         },
     )

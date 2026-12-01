@@ -5,6 +5,8 @@ torch>=2.5.1
 torchvision>=0.20.1
 transformers>=4.57.3,<5
 safetensors>=0.4
+sentencepiece>=0.2.1
+protobuf>=6.33.5
 
 # Florence-2 custom model implementation dependencies
 # Verified from the upstream Florence-2 implementation imports.

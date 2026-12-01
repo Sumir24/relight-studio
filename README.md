@@ -6,6 +6,20 @@ Relight Studio is a general-purpose 2.5D virtual lighting engine for existing ph
 
 **Adaptive scene understanding, shared lighting engine.** Image labels are open-vocabulary data, not a fixed class list. The renderer does not contain special cases for mountains, water, sky, faces, cars, or sofas. All visible pixels are candidates by default; explicit protection masks, geometry/material confidence and user edits control where/how target light is applied.
 
+## Model-backed backend
+
+New analysis defaults to MoGe-2 Large for estimated metric camera geometry, with a faster MoGe-2 Small option. Both recover camera intrinsics from the photograph unless a horizontal FOV is supplied. Relative Depth Anything V2 remains available with an explicit FOV and depth polarity. The API runs model analysis in a subprocess and uses the dedicated Python 3.12 environment when present.
+
+```bash
+uv venv --python 3.12 .venv-models312
+uv pip install --python .venv-models312/bin/python -r requirements-server.txt -r requirements-models.txt -c requirements-models312-constraints.txt
+uv pip install --python .venv-models312/bin/python 'utils3d_moge @ git+https://github.com/EasternJournalist/utils3d-moge.git@62f09d58509485564e24d5d9f6aac9ee9ebc0c37'
+uv pip install --python .venv-models312/bin/python --no-deps 'moge @ git+https://github.com/microsoft/MoGe.git@74fbce054ebed49800de42d0ad0e83495065719a'
+.venv-models312/bin/python scripts/run_scene_analysis.py --image inputs/portrait.jpg --out outputs/my_scene --geometry-backend moge2_small
+```
+
+The MoGe package install selects only the v2 inference module and its geometry utility. `--no-deps` avoids the upstream MoGe-3 CUDA dependency stack. Analysis supports optional `--soft-matting` and `--material-descriptions`, exposed on the API as `soft_matting` and `material_descriptions`. ViTMatte refines selected boundaries, while SigLIP exports descriptive material weights and uncertainty. For spatial light definitions, a ring uses a sampled circumference in the existing `radius` units, a rim uses directional illumination weighted toward grazing camera angles, and a hemisphere uses an oriented diffuse fill. See [PROGRESS.md](PROGRESS.md) for validation scope and benchmark results.
+
 ## What is implemented
 
 ### Deterministic lighting core
@@ -190,7 +204,7 @@ Artifacts include registered depth, normals, confidence, arbitrary `mask_<label>
 ### CLI vs. Server Analysis Defaults
 
 - **`scripts/run_scene_analysis.py` (CLI)** defaults to `--normal-backend depth_derived` and `--intrinsic-backend none` so standalone/reproducible runs avoid downloading and running multi-GB Marigold diffusion pipelines unless requested. Without intrinsic buffers, `renderer_mode="auto"` falls back to the `ratio` renderer.
-- **FastAPI Server (`POST /v1/scenes/analyze`)** defaults to `normal_backend=marigold_normals` and `intrinsic_backend=marigold_intrinsics_lighting`, producing `albedo`, `source_shading`, and `non_diffuse_residual` so `renderer_mode="auto"` uses the `intrinsic` renderer out of the box.
+- **FastAPI Server (`POST /v1/scenes/analyze`)** defaults to MoGe-2 geometry, direct MoGe normals, and the ratio renderer without Marigold. Marigold remains an explicit optional prior.
 - The server accepts `depth_model`, `depth_revision`, and `depth_conversion` as analysis form fields. Unknown relight request/settings fields are rejected with HTTP 422 rather than ignored. `forward` remains experimental and requires albedo; it is not an original-image-preservation guarantee.
 - To run the CLI with the full server stack, pass `--normal-backend marigold_normals --intrinsic-backend marigold_intrinsics_lighting`.
 - On memory-constrained accelerators, `--segmentation-device cpu` runs DINO/SAM2 on CPU while the other analysis stages keep using `--device`. This changes the execution device, not the models or image resolution.

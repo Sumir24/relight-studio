@@ -267,6 +267,16 @@ def refine_depth_to_rgb_edges(
     loc_max = maximum_filter(np.where(valid, d, 0.0), size=7)
     loc_min = np.where(np.isfinite(loc_min), loc_min, float(np.min(d[valid])))
     refined = np.clip(refined, loc_min, np.maximum(loc_max, loc_min))
+    # Keep discrete surfaces discrete when RGB provides no matching edge.
+    # A guided filter otherwise replaces the gap with artificial occluders.
+    discontinuity = np.zeros_like(valid)
+    for first, second in ((np.s_[:, :-1], np.s_[:, 1:]), (np.s_[:-1, :], np.s_[1:, :])):
+        step = np.abs(d[first] - d[second]) > 0.15 * np.minimum(d[first], d[second])
+        step &= valid[first] & valid[second]
+        discontinuity[first] |= step
+        discontinuity[second] |= step
+    near_invalid = minimum_filter(valid, size=7) == 0
+    refined = np.where(discontinuity | near_invalid, d, refined)
     return np.where(valid, refined, 0.0).astype(np.float32)
 
 
@@ -770,16 +780,8 @@ def place_point_light_at_uv(
     from .scene_policy import detect_sky_horizon_mask
     sky_mask = detect_sky_horizon_mask(scene)
     fg_cand = valid & (scene.lightable_mask > 0.05) & (sky_mask < 0.25)
-    if scene.semantic_masks:
-        subj = np.zeros((h, w), dtype=bool)
-        for k, m in scene.semantic_masks.items():
-            kl = k.lower()
-            if not any(tok in kl for tok in ("sky", "cloud", "background", "wall", "floor", "ground", "asphalt")):
-                subj |= (np.asarray(m, dtype=np.float32) > 0.5)
-        if np.any(subj & fg_cand):
-            fg_cand = subj & fg_cand
     fg_depths = depth[fg_cand] if np.any(fg_cand) else depth[valid]
-    z_fg_ref = float(np.percentile(fg_depths, 35))
+    z_fg_ref = float(np.percentile(fg_depths, 10))
 
     px = int(np.clip(round(u_c * (w - 1)), 0, w - 1))
     py = int(np.clip(round(v_c * (h - 1)), 0, h - 1))

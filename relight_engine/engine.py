@@ -19,7 +19,6 @@ from .contracts import (
 from .geometry import (
     prepare_geometry,
     refine_depth_to_rgb_edges,
-    clean_depth_background_skirt,
     integrate_normals_with_depth_prior,
     extract_micro_normal_bump,
     estimate_subject_bounding_sphere,
@@ -35,9 +34,8 @@ from .subsurface import compute_burley_ssss, compute_ssss_transmission
 from .reflections import compute_screen_space_reflections
 from .color import luminance, srgb_to_linear
 from .calibration import (
-    suggest_material_priors_from_semantics,
+    compute_intrinsic_reconstruction_error,
     refine_source_shading_with_albedo,
-    calibrate_conductor_from_appearance,
     get_skin_weight_for_scene,
     apply_skin_material_priors,
 )
@@ -61,7 +59,10 @@ def _pipeline_observability(
 ) -> dict:
     """Explicit observability of effective mode, fallback reason, and active shading paths."""
     if requested_mode == "auto" and effective_mode == "ratio":
-        fallback_reason = "intrinsic_albedo_unavailable_using_ratio_fallback"
+        fallback_reason = (
+            "intrinsic_decomposition_unreliable_using_ratio_fallback" if scene.albedo is not None
+            else "intrinsic_albedo_unavailable_using_ratio_fallback"
+        )
     elif requested_mode not in ("auto", effective_mode):
         fallback_reason = f"switched_from_{requested_mode}_to_{effective_mode}"
     else:
@@ -128,6 +129,7 @@ def _get_or_create_preview_scene(
     inst_digests = tuple((k, _buf_digest(scene.instance_masks[k])) for k in sorted(scene.instance_masks))
     raw_digests = tuple((k, _buf_digest(scene.raw_material_maps[k])) for k in sorted(scene.raw_material_maps))
     key = (
+        scene.metadata.get("render_source_confidence"),
         _buf_digest(scene.rgb_srgb),
         _buf_digest(scene.depth),
         _buf_digest(scene.depth_confidence),
@@ -273,6 +275,8 @@ def _effective_source_diffuse(
     skin_w: np.ndarray | None = None,
 ) -> np.ndarray:
     """Combine analytic source_rig with optional order-2 SH fit and depth-smoothed source shading."""
+    if not np.any(scene.depth > 0):
+        return source_d
     base_src = source_d
     if settings.auto_sh_source and scene.source_shading is not None:
         base_src = _fit_sh_source_irradiance(scene, normals, source_d)
@@ -359,64 +363,39 @@ def _prepare_working_scene(
     scene: SceneBuffers,
     settings: EngineSettings,
     camera: CameraModel | None = None,
-    *,
-    apply_skin_fill: bool = True,
 ) -> SceneBuffers:
-    """Apply non-destructive working-buffer enrichments (skirt clean, edge depth, normal-depth fusion, semantic PBR priors, albedo-guided shading)."""
-    need_copy = bool(
-        settings.refine_depth_edges
-        or getattr(settings, "clean_depth_skirt", False)
-        or (getattr(settings, "normal_depth_fusion", False) and scene.normals is not None and camera is not None)
-        or (getattr(settings, "semantic_material_priors", False) and scene.roughness is None and scene.metalness is None)
-        or getattr(settings, "auto_conductor_calibration", False)
-        or (getattr(settings, "albedo_guided_source_shading", False) and scene.albedo is not None)
-    )
-    if not need_copy:
+    """Refine registered geometry and optional source shading on a working copy."""
+    fuse_depth = settings.normal_depth_fusion and scene.normals is not None and camera is not None
+    infer_shading = settings.albedo_guided_source_shading and scene.albedo is not None and scene.source_shading is None
+    if not (settings.refine_depth_edges or fuse_depth or infer_shading):
         return scene
 
     work_scene = copy(scene)
-    if getattr(settings, "clean_depth_skirt", False):
-        work_scene.depth = clean_depth_background_skirt(
-            work_scene.depth, work_scene.rgb_srgb, work_scene.semantic_masks
-        )
     if settings.refine_depth_edges:
         work_scene.depth = refine_depth_to_rgb_edges(work_scene.depth, work_scene.rgb_srgb)
-    if getattr(settings, "normal_depth_fusion", False) and work_scene.normals is not None and camera is not None:
+    if fuse_depth:
         work_scene.depth = integrate_normals_with_depth_prior(
             work_scene.depth, work_scene.normals, camera,
             normal_confidence=work_scene.geometry_confidence,
         )
-
-    if getattr(settings, "semantic_material_priors", False) and work_scene.roughness is None and work_scene.metalness is None:
-        mat_maps = suggest_material_priors_from_semantics(work_scene)
-        if mat_maps is not None:
-            work_scene.roughness = mat_maps.roughness
-            work_scene.metalness = mat_maps.metalness
-            work_scene.specular_level = mat_maps.specular_level
-            work_scene.clearcoat = mat_maps.clearcoat
-            work_scene.clearcoat_roughness = mat_maps.clearcoat_roughness
-            work_scene.subsurface = mat_maps.subsurface
-            work_scene.anisotropy = mat_maps.anisotropy
-            work_scene.anisotropy_angle = mat_maps.anisotropy_angle
-            work_scene.material_confidence = mat_maps.confidence
-            work_scene.material_metadata = dict(mat_maps.metadata)
-
-    if getattr(settings, "auto_conductor_calibration", False):
-        cond_res = calibrate_conductor_from_appearance(
-            work_scene,
-            textured_conductor=bool(getattr(settings, "textured_conductor_calibration", False)),
-        )
-        if cond_res is not None:
-            work_scene.metalness, work_scene.roughness = cond_res
-
-    if getattr(settings, "albedo_guided_source_shading", False) and work_scene.albedo is not None:
-        work_scene.source_shading = refine_source_shading_with_albedo(work_scene, work_scene.source_shading)
-
-    if apply_skin_fill and bool(settings.skin_fidelity.enabled):
-        skin_w_fill = _resolve_canonical_skin_weight(scene, work_scene, settings)
-        work_scene = apply_skin_material_priors(work_scene, skin_w_fill, settings.skin_fidelity)
+    if work_scene.depth is not scene.depth:
+        work_scene.depth = np.where(scene.depth > 0, work_scene.depth, 0).astype(np.float32)
+    if infer_shading:
+        work_scene.source_shading = refine_source_shading_with_albedo(work_scene, None)
+    return work_scene
 
     return work_scene
+
+
+def _shared_renderer_settings(settings: EngineSettings) -> EngineSettings:
+    """Accept stored legacy presets while using shared, label-invariant transport."""
+    return replace(
+        settings,
+        semantic_material_priors=False,
+        auto_conductor_calibration=False,
+        clean_depth_skirt=False,
+        skin_fidelity=replace(settings.skin_fidelity, enabled=False),
+    )
 
 
 def relight(
@@ -439,6 +418,7 @@ def relight(
     """
     settings = settings or EngineSettings()
     settings.validate()
+    settings = _shared_renderer_settings(settings)
     scene.validate()
     camera.validate()
 
@@ -462,7 +442,10 @@ def relight(
         eff_settings = settings
         preview_side = settings.preview_max_side
 
-    base_work_scene = _prepare_working_scene(scene, eff_settings, camera=camera, apply_skin_fill=False)
+    base_work_scene = _prepare_working_scene(scene, eff_settings, camera=camera)
+    if source_rig.confidence < 1 and eff_settings.operation != "add":
+        base_work_scene = copy(base_work_scene)
+        base_work_scene.metadata = {**base_work_scene.metadata, "render_source_confidence": source_rig.confidence}
     canon_skin_w = _resolve_canonical_skin_weight(scene, base_work_scene, eff_settings)
     if bool(eff_settings.skin_fidelity.enabled) and canon_skin_w is not None:
         work_scene = apply_skin_material_priors(base_work_scene, canon_skin_w, eff_settings.skin_fidelity)
@@ -523,6 +506,10 @@ def relight(
     requested_mode = eff_settings.renderer_mode
     if requested_mode == "auto":
         effective_mode = "intrinsic" if scene.albedo is not None else "ratio"
+        if scene.intrinsic_metadata and effective_mode == "intrinsic":
+            reconstruction = compute_intrinsic_reconstruction_error(scene)
+            if reconstruction is None or reconstruction["high_error_fraction"] >= 0.5:
+                effective_mode = "ratio"
     else:
         effective_mode = requested_mode
 
@@ -1091,7 +1078,7 @@ class RelightSession:
         self.preview_max_side = max(32, int(preview_max_side))
         self.require_geometry_ready = require_geometry_ready
         if require_geometry_ready:
-            work_scene = _prepare_working_scene(scene, base_settings, camera=camera)
+            work_scene = _prepare_working_scene(scene, _shared_renderer_settings(base_settings), camera=camera)
             _, normals, geom_conf = prepare_geometry(work_scene, camera)
             quality_scene = copy(work_scene)
             quality_scene.normals = normals

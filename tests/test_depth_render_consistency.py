@@ -183,12 +183,16 @@ def test_render_rejects_ineffective_depth_conversion_flag():
         EngineSettings(disparity_inversion_depth=True).validate()
 
 
-def test_skyscraper_is_not_protected_as_sky():
+def test_far_field_ignores_sky_labels_and_distinguishes_invalid_depth():
     scene = make_scene()
     scene.semantic_masks = {"skyscraper": np.ones(scene.shape, np.float32)}
     np.testing.assert_array_equal(detect_sky_horizon_mask(scene), 0)
     scene.semantic_masks = {"blue_sky": np.ones(scene.shape, np.float32)}
-    np.testing.assert_allclose(detect_sky_horizon_mask(scene), 1)
+    np.testing.assert_array_equal(detect_sky_horizon_mask(scene), 0)
+    scene.depth[:] = 2
+    scene.depth[0, :3] = [0, 5, 5]
+    scene.depth_confidence[0, :3] = [0, 0.1, 1]
+    np.testing.assert_allclose(detect_sky_horizon_mask(scene)[0, :3], [0, 0.9, 0])
 
 
 def test_preservation_report_detects_missing_or_misaligned_alpha():

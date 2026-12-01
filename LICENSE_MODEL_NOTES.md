@@ -54,3 +54,19 @@ The Hub repository's `LICENSE` file is MIT, while the current `modeling_florence
 - Depth Anything 3 official repository/model table: https://github.com/ByteDance-Seed/Depth-Anything-3
 - SAM 3 official repository and custom license: https://github.com/facebookresearch/sam3
 - Depth Anything V2: https://github.com/DepthAnything/Depth-Anything-V2
+# MoGe-2 geometry
+
+MoGe's upstream source is MIT. The official weight repositories also declare MIT separately.
+
+| Checkpoint | Revision | License and outputs |
+| --- | --- | --- |
+| [Ruicheng/moge-2-vitl-normal](https://huggingface.co/Ruicheng/moge-2-vitl-normal) | `cb0e8bbd6b1e243589717c78e750b1ba4c093acf` | MIT, estimated metric geometry and normals |
+| [Ruicheng/moge-2-vits-normal](https://huggingface.co/Ruicheng/moge-2-vits-normal) | `26b477f41595707c5db6770294c0d1721e8ed4ed` | MIT, estimated metric geometry and normals |
+
+Relight Studio uses the [MoGe v2 module](https://github.com/microsoft/MoGe/blob/74fbce054ebed49800de42d0ad0e83495065719a/moge/model/v2.py) and its pinned geometry utility. The MoGe-3 renderer and CUDA-only dependencies are outside this integration.
+
+## Optional region analysis and benchmark data
+
+- [ViTMatte Small Composition-1k](https://huggingface.co/hustvl/vitmatte-small-composition-1k/tree/6a58ad7646403c1df626fbd746900aec7361ea1d) lists Apache-2.0 for the checkpoint. Used only for trimap-guided boundary refinement.
+- [SigLIP Base Patch16 224](https://huggingface.co/google/siglip-base-patch16-224/tree/7fd15f0689c79d79e38b1c2e2e2370a7bf2761ed) lists Apache-2.0 for the checkpoint. Used for uncalibrated region-description scores.
+- [MIT/Adobe Multi-Illumination](https://projects.csail.mit.edu/illumination/) publishes the photographs under CC BY. Credit Lukas Murmann, Michael Gharbi, Miika Aittala and Fredo Durand. Repository-cached user photographs remain local validation assets.

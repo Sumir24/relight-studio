@@ -3,6 +3,7 @@ from __future__ import annotations
 import argparse
 import hashlib
 import json
+import os
 from pathlib import Path
 import re
 import sys
@@ -12,6 +13,7 @@ from PIL import Image
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
+MODEL_CACHE = Path(os.environ.get("RELIGHT_MODEL_CACHE", ROOT / ".cache"))
 
 from relight_engine.geometry import backproject_depth, estimate_normals
 from relight_engine.adapters import (
@@ -26,6 +28,9 @@ from relight_engine.quality import evaluate_scene_buffers
 from relight_engine.calibration import compute_intrinsic_reconstruction_error, estimate_source_illumination
 from relight_engine.workflows import serialize_scene_artifacts
 from relight_engine.adapters.runtime import is_full_commit_sha, revision_descriptor
+from relight_engine.adapters.moge2 import CHECKPOINTS, MoGe2Geometry
+from relight_engine.adapters.region_appearance import describe_material_regions, refine_instance_mattes
+from relight_engine.confidence import relightability
 
 
 def save_gray(path: Path, array: np.ndarray) -> None:
@@ -101,10 +106,11 @@ def main() -> int:
                         help="Explicit checkpoint variant for Marigold analysis models.")
     parser.add_argument("--diffusion-resolution", type=int, default=None,
                         help="Marigold processing resolution; output buffers still match the input image.")
-    parser.add_argument("--hfov", type=float, required=True,
+    parser.add_argument("--geometry-backend", choices=[*CHECKPOINTS, "depth_anything"], default=None)
+    parser.add_argument("--hfov", type=float, default=None,
                         help="Horizontal field of view. Supply calibrated/EXIF value or declare an approximation.")
     parser.add_argument("--hfov-source", default="assumed", choices=["assumed", "exif", "camera_profile", "checkerboard", "user_calibrated"])
-    polarity = parser.add_mutually_exclusive_group(required=True)
+    polarity = parser.add_mutually_exclusive_group()
     polarity.add_argument("--near-is-high", action="store_true",
                           help="Use only after verifying near/far polarity for the exact depth checkpoint.")
     polarity.add_argument("--far-is-high", action="store_true",
@@ -133,19 +139,21 @@ def main() -> int:
     parser.add_argument("--segmenter-revision", default=None,
                         help="Optional SAM2 revision; use a full 40-character commit SHA for immutable pinning.")
     parser.add_argument("--normal-backend", default="depth_derived",
-                        help="Surface normal backend: 'depth_derived' (lightweight CLI default) or a registered backend such as 'marigold_normals' (server default).")
+                        help="Use provider normals/depth-derived normals, or an explicit registered backend such as marigold_normals.")
     parser.add_argument("--normal-ensemble", type=int, default=3,
                         help="Ensemble size for diffusion-based normal backends (default: 3).")
     parser.add_argument("--normal-revision", default=None,
                         help="Optional Hugging Face revision for external normal backend.")
     parser.add_argument("--intrinsic-backend", default="none",
-                        help="Optional intrinsic backend: 'none' (lightweight CLI default; renderer_mode='auto' falls back to 'ratio') or a registered backend such as 'marigold_intrinsics_lighting' (server default; enables 'intrinsic' in 'auto' mode).")
+                        help="Optional intrinsic prior such as marigold_intrinsics_lighting. Default: none.")
     parser.add_argument("--intrinsic-ensemble", type=int, default=3,
                         help="Ensemble size for diffusion-based intrinsic backends (default: 3).")
     parser.add_argument("--intrinsic-revision", default=None,
                         help="Optional Hugging Face revision for intrinsic backend.")
     parser.add_argument("--material-backend", default="none",
                         help="Optional material appearance backend: 'none' (default) or a registered backend such as 'marigold_intrinsics_appearance' (predicts roughness, calibrated metalness prior, and material confidence).")
+    parser.add_argument("--soft-matting", action="store_true", help="Refine SAM2 boundaries with pinned ViTMatte weights.")
+    parser.add_argument("--material-descriptions", action="store_true", help="Score segment materials with pinned SigLIP weights.")
     parser.add_argument("--material-ensemble", type=int, default=3,
                         help="Ensemble size for material appearance estimation; >= 3 enables ensemble uncertainty (default: 3).")
     parser.add_argument("--material-revision", default=None,
@@ -153,6 +161,14 @@ def main() -> int:
     parser.add_argument("--strict-model-revisions", action="store_true",
                         help="Require full 40-character commit SHAs for every model used in this run.")
     args = parser.parse_args()
+    args.geometry_backend = args.geometry_backend or (
+        "depth_anything" if args.near_is_high or args.far_is_high else "moge2_large"
+    )
+    can_use_relative_depth = args.hfov is not None and (args.near_is_high or args.far_is_high)
+    if args.geometry_backend == "depth_anything" and (
+        args.hfov is None or not (args.near_is_high or args.far_is_high)
+    ):
+        parser.error("Depth Anything requires --hfov and an explicit depth polarity.")
     if args.diffusion_resolution is not None and args.diffusion_resolution < 64:
         parser.error("--diffusion-resolution must be at least 64.")
     diffusion_options = {}
@@ -163,7 +179,7 @@ def main() -> int:
 
     if args.strict_model_revisions:
         required_revisions = {
-            "Depth Anything": args.depth_revision,
+            "Geometry": CHECKPOINTS[args.geometry_backend][1] if args.geometry_backend in CHECKPOINTS else args.depth_revision,
             "Grounding DINO": args.detector_revision,
             "SAM2": args.segmenter_revision,
         }
@@ -203,7 +219,9 @@ def main() -> int:
         "segmentation_device_requested": args.segmentation_device or args.device,
         "diffusion_options": diffusion_options,
         "model_revisions": {
-            "depth": revision_descriptor(args.depth_revision),
+            "depth": revision_descriptor(
+                CHECKPOINTS[args.geometry_backend][1] if args.geometry_backend in CHECKPOINTS else args.depth_revision
+            ),
             "discovery": (
                 revision_descriptor(args.discovery_revision)
                 if not args.prompts else {"revision": None, "revision_kind": "skipped_user_prompts"}
@@ -230,24 +248,48 @@ def main() -> int:
         "stages": [],
     }
 
-    depth_backend = HuggingFaceDepthAnythingV2(
-        model_id=args.depth_model, output_kind="relative",
-        relative_near_is_high=bool(args.near_is_high), device=args.device,
-        revision=args.depth_revision,
-        use_disparity_inversion=args.depth_conversion == "inverse_depth",
-        hfov_deg=args.hfov,
+    def relative_depth_backend():
+        return HuggingFaceDepthAnythingV2(
+            model_id=args.depth_model, output_kind="relative",
+            relative_near_is_high=bool(args.near_is_high), device=args.device,
+            revision=args.depth_revision,
+            use_disparity_inversion=args.depth_conversion == "inverse_depth",
+            hfov_deg=args.hfov,
+        )
+
+    geometry = None
+    use_moge = args.geometry_backend in CHECKPOINTS
+    depth_backend = (
+        MoGe2Geometry(args.geometry_backend, device=args.device, hfov=args.hfov, cache_dir=MODEL_CACHE / "moge")
+        if use_moge else relative_depth_backend()
     )
-    print("[1/5] Estimating relative depth...")
+    print(f"[1/5] Estimating geometry with {args.geometry_backend}...")
     depth_started = perf_counter()
     try:
-        depth: DepthPrediction = depth_backend.estimate(rgb)
+        prediction = depth_backend.estimate(rgb)
+        if use_moge:
+            geometry = prediction
+            depth = geometry.depth
+        else:
+            depth = prediction
     except Exception as exc:
-        print(f"ERROR: Depth inference failed: {exc}", file=sys.stderr)
-        print("Install requirements-models.txt and ensure the checkpoint is cached or downloadable.", file=sys.stderr)
-        return 2
+        if not (use_moge and can_use_relative_depth and (not args.strict_model_revisions or is_full_commit_sha(args.depth_revision))):
+            print(f"ERROR: Geometry inference failed: {exc}", file=sys.stderr)
+            return 2
+        print(f"WARNING: MoGe failed, trying explicitly calibrated Depth Anything: {exc}", file=sys.stderr)
+        inference_runtime["stages"].append(close_model_stage("moge_failed", depth_backend.model_id, depth_started, depth_backend))
+        depth_backend = relative_depth_backend()
+        depth_started = perf_counter()
+        try:
+            depth = depth_backend.estimate(rgb)
+        except Exception as fallback_exc:
+            print(f"ERROR: Depth Anything fallback failed: {fallback_exc}", file=sys.stderr)
+            return 2
+        depth.metadata["fallback_from"] = args.geometry_backend
+        depth.metadata["fallback_reason"] = str(exc)
     finally:
         inference_runtime["stages"].append(
-            close_model_stage("depth", args.depth_model, depth_started, depth_backend)
+            close_model_stage("depth", depth_backend.model_id, depth_started, depth_backend)
         )
 
     discovery_metadata: dict = {"mode": "user_prompts" if args.prompts else "automatic_open_vocabulary_discovery"}
@@ -310,13 +352,18 @@ def main() -> int:
             )
         )
 
+    appearance_cache = MODEL_CACHE / "huggingface" / "hub"
+    if args.soft_matting:
+        refine_instance_mattes(rgb, seg, policy, device=args.segmentation_device or args.device, cache_dir=appearance_cache)
     if float(np.mean(seg.lightable_mask > 0.05)) < 0.01:
         print("ERROR: The current semantic policy protects nearly the entire image; review label names.", file=sys.stderr)
         return 2
 
     print("[4/5] Building camera-aligned geometry and generic scene buffers...")
-    calibration = camera_from_horizontal_fov(w, h, args.hfov, source=args.hfov_source)
-    points = backproject_depth(depth.depth, calibration.camera)
+    calibration = geometry.calibration if geometry is not None else camera_from_horizontal_fov(
+        w, h, args.hfov, source=args.hfov_source
+    )
+    points = geometry.points if geometry is not None else backproject_depth(depth.depth, calibration.camera)
     normals, normal_conf = estimate_normals(points, depth.depth, depth.confidence)
     geometry_conf = np.clip(normal_conf, 0, 1)
     geometry_conf_source = "edge-aware log-depth curvature and normal-validity heuristic; not calibrated"
@@ -325,6 +372,9 @@ def main() -> int:
         "backend": args.normal_backend,
         "source": "depth_derived_analytic" if args.normal_backend == "depth_derived" else "model_estimated",
     }
+    if geometry is not None and args.normal_backend == "depth_derived":
+        normals = geometry.normals
+        normal_meta = {"backend": args.geometry_backend, "source": "model_estimated"}
     if args.normal_backend != "depth_derived":
         from relight_engine.adapters.registry import create_normal_backend
         print(f"[4b/5] Estimating surface normals with {args.normal_backend}...")
@@ -470,6 +520,15 @@ def main() -> int:
                 close_model_stage("materials", args.material_backend, mat_started, material_backend)
             )
 
+    if args.material_descriptions:
+        families, description_confidence, description_meta = describe_material_regions(
+            rgb, seg.instance_masks, device=args.segmentation_device or args.device, cache_dir=appearance_cache,
+        )
+        intr_raw_mats.update({f"description_{key}": value for key, value in families.items()})
+        intr_raw_mats["description_confidence"] = description_confidence
+        mat_meta["description_evidence"] = description_meta
+        if intr_mat_conf is None:
+            intr_mat_conf = description_confidence
     if mat_meta:
         seg.metadata["material_maps_estimated"] = True
     semantics = SemanticPrediction(
@@ -495,6 +554,7 @@ def main() -> int:
         np.save(args.out / "depth_raw.npy", depth.raw_score, allow_pickle=False)
         depth.metadata["raw_score_artifact"] = "depth_raw.npy"
     save_gray(args.out / "depth_relative.png", depth.depth)
+    save_mask(args.out / "geometry_validity.png", depth.depth > 0)
     Image.fromarray(np.round(np.clip((normals + 1.0) * 0.5, 0, 1) * 255).astype(np.uint8), mode="RGB").save(args.out / "normals_camera_space.png")
     save_mask(args.out / "geometry_confidence.png", geometry_conf)
     save_mask(args.out / "mask_lightable.png", seg.lightable_mask)
@@ -523,13 +583,23 @@ def main() -> int:
 
     # Structural QA catches degenerate model outputs but does not claim ground-truth accuracy.
     quality_report = evaluate_scene_buffers(scene, camera=calibration.camera)
-    (args.out / "scene_quality_report.json").write_text(
-        json.dumps(quality_report, indent=2), encoding="utf-8"
-    )
     recon_err = compute_intrinsic_reconstruction_error(scene)
     if recon_err is not None:
         save_gray(args.out / "intrinsic_reconstruction_error.png", recon_err["error_map"])
     source_proposal = estimate_source_illumination(scene, normals)
+    valid_geometry = depth.depth > 0
+    confidence = relightability(valid_geometry, geometry_conf, scene.material_confidence, source_proposal.confidence)
+    save_mask(args.out / "relightability.png", confidence)
+    save_mask(args.out / "source_confidence.png", valid_geometry * source_proposal.confidence)
+    material = 1.0 if scene.material_confidence is None else scene.material_confidence
+    raw_product = valid_geometry * geometry_conf * material * source_proposal.confidence
+    quality_report["relightability"] = {
+        "mean": float(np.mean(confidence)),
+        "raw_product_mean": float(np.mean(raw_product)),
+        "method": "geometry gated by validity with bounded secondary confidence",
+        "calibrated": False,
+    }
+    (args.out / "scene_quality_report.json").write_text(json.dumps(quality_report, indent=2), encoding="utf-8")
 
     manifest = {
         "status": "generic_scene_analysis_complete_not_relighting",
@@ -561,6 +631,7 @@ def main() -> int:
             "note": calibration.note,
         },
         "scene_quality_report": "scene_quality_report.json",
+        "relightability": quality_report["relightability"],
         "structural_quality_status": quality_report["status"],
         "lighting_readiness": quality_report["lighting_readiness"],
         "metrics": {
@@ -570,16 +641,16 @@ def main() -> int:
             "geometry_confidence_mean": float(np.mean(geometry_conf)),
             "detections_count": len(seg.detections),
         },
-        "material_estimation": (
-            f"model-estimated rough/metal/confidence priors from {args.material_backend if args.material_backend != 'none' else args.intrinsic_backend} (uncalibrated)"
-            if mat_meta
-            else "not implemented; no physical material labels are inferred by segmentation"
-        ),
+        "material_estimation": {
+            "physical_priors_available": intr_roughness is not None or intr_metalness is not None,
+            "description_scores_available": args.material_descriptions,
+            "calibrated": False,
+        },
         "source_light_estimation": "automatic unreviewed SH proposal available in source_illumination_proposal; requires review or manual override",
         "source_illumination_proposal": source_proposal.to_metadata(),
         "intrinsic_reconstruction_error": quality_report.get("intrinsics", {}).get("reconstruction_error"),
         "limitations": [
-            "Depth is relative, not metric; no physical distance claims are valid.",
+            "Single-image metric depth is estimated." if depth.kind == "metric" else "Depth uses relative scene units.",
             "Camera intrinsics are FOV-derived unless calibrated metadata was supplied.",
             "Open-vocabulary region discovery is a candidate list, not exhaustive semantic ground truth.",
             "Detector and mask-quality scores are not calibrated probabilities.",

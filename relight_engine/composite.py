@@ -3,6 +3,7 @@ from collections import OrderedDict
 import hashlib
 import os
 import threading
+import cv2
 import numpy as np
 from scipy.ndimage import gaussian_filter, sobel
 from .calibration import get_skin_weight_for_scene
@@ -30,13 +31,22 @@ def _filter_log_field(field: np.ndarray, sigma: float, settings: EngineSettings,
 
 def _edge_aware_log_base(log_y: np.ndarray, sigma: float, eps_guide: float = 0.08) -> np.ndarray:
     """Self-guided filter in log-luminance space to suppress boundary halos."""
-    mean_i = gaussian_filter(log_y, sigma, mode='reflect')
-    mean_ii = gaussian_filter(log_y * log_y, sigma, mode='reflect')
+    if sigma <= 0:
+        return log_y
+    # Match SciPy's four-sigma support and half-sample reflected border.
+    tap_count = 2 * int(4.0 * sigma + 0.5) + 1
+    kernel = cv2.getGaussianKernel(tap_count, sigma, cv2.CV_32F)
+
+    def blur(value):
+        return cv2.sepFilter2D(value, -1, kernel, kernel, borderType=cv2.BORDER_REFLECT)
+
+    mean_i = blur(log_y)
+    mean_ii = blur(log_y * log_y)
     var_i = np.maximum(mean_ii - mean_i * mean_i, 0.0)
     a = var_i / (var_i + eps_guide)
     b = (1.0 - a) * mean_i
-    mean_a = gaussian_filter(a, sigma, mode='reflect')
-    mean_b = gaussian_filter(b, sigma, mode='reflect')
+    mean_a = blur(a)
+    mean_b = blur(b)
     return mean_a * log_y + mean_b
 
 
@@ -169,7 +179,11 @@ def _active_blend_mask(
         conf_weight = np.clip((conf - min_c) / (ramp_hi - min_c), 0.0, 1.0)
     else:
         conf_weight = (conf >= min_c).astype(np.float32)
-    mask *= conf_weight * (conf >= min_c).astype(np.float32)
+    from .confidence import relightability
+    mask *= relightability(
+        scene.depth > 0, conf_weight, scene.material_confidence,
+        source=scene.metadata.get("render_source_confidence"),
+    )
     return np.clip(mask, 0, 1).astype(np.float32)
 
 
@@ -249,10 +263,6 @@ def _apply_aerial_perspective(
 def _estimate_background_weight(scene: SceneBuffers) -> np.ndarray:
     """Domain-agnostic soft background weight in [0, 1] from explicit masks or relative depth."""
     h, w = scene.shape
-    if "background" in scene.semantic_masks:
-        bg = np.clip(scene.semantic_masks["background"], 0.0, 1.0).astype(np.float32)
-        return np.clip(_depth_guided_smooth(bg, scene.depth, 3.0), 0.0, 1.0)
-
     depth = scene.depth.astype(np.float32)
     valid = depth > 0
     if not np.any(valid):
