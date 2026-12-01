@@ -1,9 +1,12 @@
 from __future__ import annotations
 
 import importlib.util
+from dataclasses import fields
 from pathlib import Path
 
 import pytest
+
+from relight_engine.contracts import EngineSettings
 
 
 SCRIPT = Path(__file__).resolve().parents[1] / "benchmarks" / "run_renderer_ablation.py"
@@ -90,3 +93,5 @@ def test_ablation_matrix_keeps_renderer_and_settings_explicit() -> None:
     for spec in runner.ABLATIONS.values():
         assert spec["renderer_mode"] in {"ratio", "intrinsic", "forward"}
         assert isinstance(spec["settings"], dict)
+        valid_fields = {field.name for field in fields(EngineSettings)}
+        assert set(spec["settings"]).issubset(valid_fields)
