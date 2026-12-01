@@ -35,7 +35,7 @@ jobs:
       - name: Install core dependencies
         run: |
           python -m pip install --upgrade pip
-          python -m pip install -r requirements.txt
+          python -m pip install -r requirements-server.txt
 
       - name: Compile source and tests
         run: python -m compileall -q relight_engine scripts tests benchmarks
