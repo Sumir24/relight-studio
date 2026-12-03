@@ -1,0 +1,9 @@
+# Install torch==2.9.1 and torchvision==0.24.1 for the target CPU platform first.
+numpy==2.5.5
+scipy==1.18.1
+opencv-python==5.1.0.95
+Pillow==13.0.0
+huggingface-hub==0.36.2
+lpips==0.1.4
+scikit-image==0.25.2
+mypy==1.19.1

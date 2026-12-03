@@ -12,7 +12,7 @@ def aim(obj, target):
     obj.rotation_euler = (Vector(target) - obj.location).to_track_quat("-Z", "Y").to_euler()
 
 
-def main(output):
+def main(output, layout="objects"):
     output.mkdir(parents=True, exist_ok=True)
     bpy.ops.wm.read_factory_settings(use_empty=True)
     scene = bpy.context.scene
@@ -33,16 +33,26 @@ def main(output):
     camera.data.lens = 43
     aim(camera, (0, 0, 0.65))
     bpy.ops.mesh.primitive_plane_add(size=200)
-    bpy.ops.mesh.primitive_uv_sphere_add(radius=0.68, location=(-0.65, 0, 0.68))
-    sphere = bpy.context.object
-    bpy.ops.object.shade_smooth()
-    material = bpy.data.materials.new("Calibrated orange dielectric")
-    material.use_nodes = True
-    bsdf = material.node_tree.nodes.get("Principled BSDF")
-    bsdf.inputs["Base Color"].default_value = (0.64, 0.12, 0.04, 1)
-    bsdf.inputs["Roughness"].default_value = 0.55
-    sphere.data.materials.append(material)
-    bpy.ops.mesh.primitive_cube_add(size=0.9, location=(0.67, 0.35, 0.45))
+    if layout == "architecture":
+        for location, scale in (
+            ((0, 1.2, 1.2), (2.6, 0.15, 1.2)),
+            ((-0.8, 0.15, 0.9), (0.22, 0.35, 0.9)),
+            ((0.8, 0.15, 0.9), (0.22, 0.35, 0.9)),
+            ((0, -0.45, 0.12), (1.45, 0.45, 0.12)),
+        ):
+            bpy.ops.mesh.primitive_cube_add(size=2, location=location)
+            bpy.context.object.scale = scale
+    else:
+        bpy.ops.mesh.primitive_uv_sphere_add(radius=0.68, location=(-0.65, 0, 0.68))
+        sphere = bpy.context.object
+        bpy.ops.object.shade_smooth()
+        material = bpy.data.materials.new("Calibrated orange dielectric")
+        material.use_nodes = True
+        bsdf = material.node_tree.nodes.get("Principled BSDF")
+        bsdf.inputs["Base Color"].default_value = (0.64, 0.12, 0.04, 1)
+        bsdf.inputs["Roughness"].default_value = 0.55
+        sphere.data.materials.append(material)
+        bpy.ops.mesh.primitive_cube_add(size=0.9, location=(0.67, 0.35, 0.45))
     bpy.ops.object.light_add(type="AREA", location=(-2, -1.2, 3))
     key = bpy.context.object
     key.data.energy = 360
@@ -101,6 +111,8 @@ def main(output):
     np.savez_compressed(output / "registered_geometry.npz", depth=depth, normals=normals, valid=depth > 0)
     (output / "calibration.json").write_text(json.dumps({
         "resolution": [384, 384],
+        "layout": layout,
+        "blender_version": bpy.app.version_string,
         "camera_to_world": [list(row) for row in camera.matrix_world],
         "camera_lens_mm": camera.data.lens,
         "camera_sensor_width_mm": camera.data.sensor_width,
@@ -113,4 +125,5 @@ def main(output):
 
 
 if __name__ == "__main__":
-    main(Path(sys.argv[-1]))
+    layout = "architecture" if "--architecture" in sys.argv else "objects"
+    main(Path(sys.argv[-1]), layout)
