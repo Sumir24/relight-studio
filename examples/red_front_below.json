@@ -1,0 +1,13 @@
+{
+  "approved_for_test": true,
+  "source_calibration": {"key_direction": [0, 0, -1]},
+  "settings": {"operation": "add"},
+  "target_rig": {
+    "ambient_strength": 0,
+    "lights": [
+      {"name": "Red from below", "kind": "point", "placement_mode": "subject_relative",
+       "azimuth_deg": 0, "elevation_deg": -35, "distance_scale": 2,
+       "strength": 4, "radius": 0.12, "color": [1, 0.005, 0.008]}
+    ]
+  }
+}

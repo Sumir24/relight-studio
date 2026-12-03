@@ -40,6 +40,7 @@ from .calibration import (
     apply_skin_material_priors,
 )
 from .composite import (
+    compose_additive,
     compose_hybrid_neural,
     compose_intrinsic,
     compose_forward,
@@ -130,6 +131,7 @@ def _get_or_create_preview_scene(
     raw_digests = tuple((k, _buf_digest(scene.raw_material_maps[k])) for k in sorted(scene.raw_material_maps))
     key = (
         scene.metadata.get("render_source_confidence"),
+        scene.has_inferred_depth,
         _buf_digest(scene.rgb_srgb),
         _buf_digest(scene.depth),
         _buf_digest(scene.depth_confidence),
@@ -407,6 +409,7 @@ def relight(
     *,
     require_geometry_ready: bool = False,
     neural_relighter=None,
+    return_diagnostics: bool = False,
 ) -> RelightResult:
     """Relight an image using shared 2.5D geometry and source-to-target transfer.
 
@@ -415,10 +418,15 @@ def relight(
     Set require_geometry_ready=True to enforce the structural normal-dependent
     lighting gate before rendering. The gate checks buffer coverage and reliability
     diagnostics; it does not certify that estimated geometry is physically correct.
+    Set return_diagnostics=True in additive mode to retain the reflected linear
+    diffuse and specular contributions and the sum before display mapping.
     """
     settings = settings or EngineSettings()
     settings.validate()
     settings = _shared_renderer_settings(settings)
+    add_mode = bool(settings.preserve_source_lighting or settings.operation == "add")
+    if add_mode:
+        settings = replace(settings, preserve_fill_balance=0.0)
     scene.validate()
     camera.validate()
 
@@ -443,7 +451,7 @@ def relight(
         preview_side = settings.preview_max_side
 
     base_work_scene = _prepare_working_scene(scene, eff_settings, camera=camera)
-    if source_rig.confidence < 1 and eff_settings.operation != "add":
+    if source_rig.confidence < 1 and not add_mode:
         base_work_scene = copy(base_work_scene)
         base_work_scene.metadata = {**base_work_scene.metadata, "render_source_confidence": source_rig.confidence}
     canon_skin_w = _resolve_canonical_skin_weight(scene, base_work_scene, eff_settings)
@@ -517,6 +525,8 @@ def relight(
         raise ValueError(f"renderer_mode={effective_mode!r} requires scene.albedo to be populated.")
     if effective_mode == "hybrid_neural" and neural_relighter is None:
         raise ValueError("renderer_mode='hybrid_neural' requires a NeuralRelighter instance.")
+    if effective_mode == "hybrid_neural" and add_mode:
+        raise ValueError("Additive transport requires a deterministic renderer.")
 
     if use_preview_downscale:
         assert preview_side is not None
@@ -548,7 +558,6 @@ def relight(
     # 3. Bounce (compute_indirect_bounce * (1 - bounce_k * skin_w)): damps excess radiosity bounce on skin.
     # 4. Fill (preserve_fill_balance): kept standard (-9.3% negative error share in Phase 1 ablation).
     # 5. Irradiance cap (_apply_skin_irradiance_cap): compresses target/source ratio above shoulder_start on skin.
-    add_mode = bool(eff_settings.preserve_source_lighting or eff_settings.operation == "add")
     bypass_skin_ratio_guards = (effective_mode == "forward")
     if canon_skin_w is not None and use_preview_downscale:
         import cv2
@@ -621,9 +630,8 @@ def relight(
     source_s: np.ndarray | None = None
     source_d_off: np.ndarray | None = None
     source_s_off: np.ndarray | None = None
-    need_source_eval = (
-        add_mode
-        or effective_mode in ("ratio", "intrinsic")
+    need_source_eval = not add_mode and (
+        effective_mode in ("ratio", "intrinsic")
         or float(eff_settings.background_light_influence) < 1.0 - 1e-6
         or (effective_mode != "forward" and (
             float(eff_settings.real_image_preservation) > 0.0
@@ -671,11 +679,7 @@ def relight(
                 if bypass_skin_ratio_guards
                 else _effective_source_diffuse(eval_scene, eval_normals, source_d_raw, eff_settings, skin_w=skin_w_eval)
             )
-    if add_mode:
-        assert source_d is not None and source_s is not None
-        target_d = source_d + target_d
-        target_s = source_s + target_s
-    elif (not bypass_skin_ratio_guards) and (not _rigs_identical(source_rig, target_rig)) and source_d is not None:
+    if (not bypass_skin_ratio_guards) and (not _rigs_identical(source_rig, target_rig)) and source_d is not None:
         target_d, target_s = _apply_skin_irradiance_cap(eval_scene, source_d, target_d, target_s, eff_settings, skin_w=skin_w_eval)
 
     # Phase 6: Screen-space Burley SSS + thin-object transmission (masked strictly by subsurface > 0)
@@ -800,14 +804,16 @@ def relight(
                 lens = np.linalg.norm(smoothed, axis=-1, keepdims=True)
                 valid_n = lens[..., 0] > 1e-6
                 normals = np.where(valid_n[..., None], smoothed / np.maximum(lens, 1e-6), normals).astype(np.float32)
-        to_up = [target_d, target_s, visibility, weighted_vis]
+        to_up = [target_d, target_s, 1.0 - visibility, 1.0 - weighted_vis,
+                 np.ones_like(eval_scene.depth)]
         if source_d is not None:
             to_up.append(source_d)
         if source_s is not None:
             to_up.append(source_s)
         up = depth_guided_upsample_batch(to_up, work_scene.depth, eval_scene.depth)
-        target_d, target_s, visibility, weighted_vis = up[0], up[1], up[2], up[3]
-        idx = 4
+        target_d, target_s = up[:2]
+        visibility, weighted_vis = (1.0 - np.clip(occlusion, 0.0, 1.0) for occlusion in up[2:4])
+        idx = 5
         if source_d is not None:
             source_d = up[idx]
             idx += 1
@@ -829,7 +835,7 @@ def relight(
         comp_scene = work_scene
         noskin_comp_scene = base_work_scene if (skin_mat_filled and (not add_mode)) else comp_scene
         comp_normals = normals
-        comp_geom_conf = geometry_conf
+        comp_geom_conf = np.where(up[4] > 0.0, geometry_conf, 0.0)
         comp_skin_w = canon_skin_w
         metric_scene = scene
     elif use_preview_downscale:
@@ -853,7 +859,15 @@ def relight(
         metric_scene = scene
 
     neural_metadata = None
-    if effective_mode == "intrinsic":
+    diagnostics = None
+    if add_mode:
+        out, ratio, diagnostics = compose_additive(
+            comp_scene, target_d, target_s, comp_geom_conf, eff_settings,
+            use_albedo=effective_mode in ("intrinsic", "forward"),
+            return_diagnostics=return_diagnostics,
+        )
+        mode_label = "2.5D additive virtual lighting"
+    elif effective_mode == "intrinsic":
         out, ratio = compose_intrinsic(
             comp_scene,
             target_d,
@@ -1012,6 +1026,7 @@ def relight(
             float(np.mean(weighted_vis[active])) if np.any(active) else 1.0
         ),
         "operation": "add" if add_mode else "replace",
+        "display_mapping": "source_anchored_shoulder" if add_mode else eff_settings.tone_mapping,
         "per_light_contributions": tgt_details["per_light_contributions"],
         "per_light_visibility_mean": {
             lid: (float(np.mean(v[active])) if np.any(active) else 1.0)
@@ -1040,7 +1055,7 @@ def relight(
         ],
     }
     return RelightResult(
-        out, comp_normals, ratio, visibility, comp_geom_conf, metrics
+        out, comp_normals, ratio, visibility, comp_geom_conf, metrics, diagnostics
     )
 
 

@@ -32,7 +32,8 @@ class LightSchema(BaseModel):
     spot_inner_angle_deg: float = Field(20.0, gt=0.0, le=180.0)
     spot_outer_angle_deg: float = Field(40.0, gt=0.0, le=180.0)
     intensity_mode: Literal["artistic", "physical"] = "artistic"
-    placement_mode: Literal["manual_xyz", "image_uv", "studio_orbit"] = "manual_xyz"
+    placement_mode: Literal["manual_xyz", "image_uv", "studio_orbit", "subject_relative"] = "manual_xyz"
+    anchor_mask: Optional[str] = None
     uv: Optional[tuple[float, float]] = None
     azimuth_deg: float = -48.0
     elevation_deg: float = 24.0

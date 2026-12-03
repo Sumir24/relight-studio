@@ -58,10 +58,31 @@ def main(output):
         scene.render.filepath = str((output / f"{name}.png").resolve())
         bpy.ops.render.render(write_still=True)
         if name == "source":
+            scene.render.image_settings.file_format = "OPEN_EXR"
+            bpy.data.images["Render Result"].save_render(str(output.resolve() / "source_linear.exr"))
             scene.render.image_settings.file_format = "OPEN_EXR_MULTILAYER"
             scene.render.filepath = str((output / "source_passes.exr").resolve())
             bpy.ops.render.render(write_still=True)
+    # Hold the base exposure fixed while adding the second emitter.
+    fixture = key.copy()
+    fixture.data = key.data.copy()
+    scene.collection.objects.link(fixture)
+    key.location = locations["source"]
+    aim(key, (0, 0, 0.4))
+    scene.render.image_settings.file_format = "OPEN_EXR_MULTILAYER"
+    scene.render.filepath = str((output / "fixture_on_passes.exr").resolve())
+    bpy.ops.render.render(write_still=True)
+    scene.render.image_settings.file_format = "PNG"
+    scene.render.filepath = str((output / "fixture_on.png").resolve())
+    bpy.ops.render.render(write_still=True)
+    scene.render.image_settings.file_format = "OPEN_EXR"
+    bpy.data.images["Render Result"].save_render(str(output.resolve() / "fixture_on_linear.exr"))
     size = scene.render.resolution_x
+    for label in ("source", "fixture_on"):
+        img = bpy.data.images.load(str(output.resolve() / f"{label}_linear.exr"))
+        rgba = np.empty(len(img.pixels), np.float32)
+        img.pixels.foreach_get(rgba)
+        np.save(output / f"{label}_linear.npy", rgba.reshape(size, size, 4)[::-1, :, :3])
     focal = camera.data.lens / camera.data.sensor_width * size
     center = (size - 1) / 2
     world_rotation = camera.matrix_world.to_quaternion()

@@ -29,6 +29,7 @@ from ..workflows import (
     source_calibration_from_dict,
     source_illumination_from_dict,
     target_rig_from_dict,
+    resolve_subject_fixture,
 )
 from .schemas import (
     AnalyzeResponse,
@@ -328,7 +329,7 @@ def create_app(config: ServerConfig | None = None) -> FastAPI:
 
         session_hit = False
         try:
-            placement_keys = {"placement_mode", "uv", "azimuth_deg", "elevation_deg", "distance_scale"}
+            placement_keys = {"placement_mode", "anchor_mask", "uv", "azimuth_deg", "elevation_deg", "distance_scale"}
             if req.source_illumination is not None:
                 illum_data = req.source_illumination.model_dump(exclude_none=True)
                 src_lights = []
@@ -346,6 +347,9 @@ def create_app(config: ServerConfig | None = None) -> FastAPI:
             target_rig_data = req.target_rig.model_dump(exclude_none=True)
             resolved_lights = []
             for l_schema, l_dict in zip(req.target_rig.lights, [l.model_dump(exclude_none=True) for l in req.target_rig.lights]):
+                if l_schema.placement_mode == "subject_relative":
+                    resolved_lights.append(resolve_subject_fixture(cached.scene, cached.camera, l_schema.model_dump(exclude_none=True, exclude_unset=True)))
+                    continue
                 for pk in placement_keys:
                     l_dict.pop(pk, None)
                 if l_schema.placement_mode == "image_uv":
@@ -463,6 +467,7 @@ def create_app(config: ServerConfig | None = None) -> FastAPI:
                 "session_cache_hit": bool(session_hit),
                 "revision_id": req.revision_id,
                 "request_sha256": req_digest,
+                "resolved_rig": target_rig_data,
                 "material_assignments": material_meta,
                 "engine_metrics": result.metrics,
             }

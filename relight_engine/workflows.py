@@ -50,7 +50,7 @@ def _light_from_dict(item: dict, index: int, *, prefix: str = "target_light") ->
     allowed = {
         "name", "light_id", "kind", "strength", "color", "color_temperature_kelvin", "direction",
         "position", "area_size", "samples", "casts_shadows", "wrap", "radius",
-        "spot_inner_angle_deg", "spot_outer_angle_deg", "intensity_mode",
+        "spot_inner_angle_deg", "spot_outer_angle_deg", "intensity_mode", "reference_distance",
     }
     unknown = set(item) - allowed
     if unknown:
@@ -64,6 +64,7 @@ def _light_from_dict(item: dict, index: int, *, prefix: str = "target_light") ->
         light_id=item.get("light_id"),
         kind=item["kind"],
         strength=float(item.get("strength", 1.0)),
+        reference_distance=item.get("reference_distance"),
         color=color,
         direction=None if item.get("direction") is None else tuple(item["direction"]),
         position=None if item.get("position") is None else tuple(item["position"]),
@@ -118,6 +119,40 @@ def source_illumination_from_dict(data: dict) -> SourceIllumination:
     )
     illum.validate()
     return illum
+
+
+def resolve_subject_fixture(scene, camera, light):
+    """Resolve a camera-relative orbit in subject radii into a replayable absolute light."""
+    from .geometry import backproject_depth, estimate_subject_bounding_sphere
+
+    data = dict(light)
+    data.pop("placement_mode")
+    mask_name = data.pop("anchor_mask", None)
+    points = backproject_depth(scene.depth, camera)
+    if mask_name:
+        mask = scene.instance_masks.get(mask_name, scene.semantic_masks.get(mask_name))
+        if mask is None:
+            raise ValueError(f"Unknown anchor mask {mask_name!r}")
+        selected = points[(mask > 0.5) & (scene.depth > 0)]
+    else:
+        _, _, _, selected = estimate_subject_bounding_sphere(scene, points=points)
+    if len(selected) < 4:
+        raise ValueError("Fixture anchor has insufficient valid depth")
+    center = np.median(selected, axis=0)
+    radius = float(np.percentile(np.linalg.norm(selected - center, axis=-1), 90))
+    azimuth, elevation = np.radians([data.pop("azimuth_deg", 0), data.pop("elevation_deg", 0)])
+    distance = float(data.pop("distance_scale", 2))
+    if radius <= 0 or not np.isfinite(distance) or distance <= 0 or abs(elevation) > np.pi / 2:
+        raise ValueError("Invalid fixture distance, elevation or anchor size")
+    if data.get("kind") not in ("point", "area", "spot", "ring"):
+        raise ValueError("Subject placement requires a positional fixture")
+    axis = np.array([np.sin(azimuth)*np.cos(elevation), np.sin(elevation), -np.cos(azimuth)*np.cos(elevation)])
+    data["position"] = (center + radius * distance * axis).tolist()
+    data["direction"] = (-axis).tolist()
+    data["reference_distance"] = radius
+    data["radius"] = radius * data.get("radius", 0)
+    data["area_size"] = (radius * np.asarray(data.get("area_size", (0.5, 0.5)))).tolist()
+    return data
 
 
 def target_rig_from_dict(data: dict) -> LightingRig:
@@ -531,7 +566,11 @@ def run_scene_relight(
         source_calibration = source_calibration_from_dict(config.get("source_calibration"))
         source_rig = source_calibration.to_rig()
         source_meta = source_calibration.to_metadata()
-    target_rig = target_rig_from_dict(config.get("target_rig"))
+    rig_data = dict(config["target_rig"])
+    rig_data["lights"] = [resolve_subject_fixture(scene, camera, light)
+                          if light.get("placement_mode") == "subject_relative" else light
+                          for light in rig_data.get("lights", [])]
+    target_rig = target_rig_from_dict(rig_data)
     material_metadata = apply_user_material_assignments(scene, arrays, config.get("material_assignments", []))
     raw_settings = dict(config.get("settings", {}))
     if renderer_mode is not None:
@@ -575,6 +614,7 @@ def run_scene_relight(
         "source_calibration": source_meta,
         "material_maps": material_metadata,
         "target_rig": config["target_rig"],
+        "resolved_rig": rig_data,
         "scene_manifest": str((Path(scene_dir) / "scene_manifest.json").resolve()),
         "engine_metrics": result.metrics,
         "physical_accuracy_notes": [

@@ -64,24 +64,25 @@ def _continuous_surface_slope(depth: np.ndarray) -> np.ndarray:
 
 
 def _smooth_visibility_edge_aware(visibility: np.ndarray, depth: np.ndarray,
-                                 edge_threshold: float = 0.08) -> np.ndarray:
+                                 edge_threshold: float = 0.08, *, stride: int = 1) -> np.ndarray:
     """Smooth step-dithered visibility across continuous surfaces without bleeding across depth steps."""
     valid = depth > 0
     log_d = np.log(np.maximum(depth, 1e-6))
     acc = visibility.astype(np.float32).copy()
     wsum = np.ones_like(acc)
     for dy, dx in ((-1, 0), (1, 0), (0, -1), (0, 1), (-1, -1), (-1, 1), (1, -1), (1, 1)):
+        dy, dx = dy * stride, dx * stride
         vis_n = np.roll(np.roll(visibility, dy, axis=0), dx, axis=1)
         log_n = np.roll(np.roll(log_d, dy, axis=0), dx, axis=1)
         val_n = np.roll(np.roll(valid, dy, axis=0), dx, axis=1).copy()
-        if dy == 1:
-            val_n[0, :] = False
-        elif dy == -1:
-            val_n[-1, :] = False
-        if dx == 1:
-            val_n[:, 0] = False
-        elif dx == -1:
-            val_n[:, -1] = False
+        if dy > 0:
+            val_n[:dy, :] = False
+        elif dy < 0:
+            val_n[dy:, :] = False
+        if dx > 0:
+            val_n[:, :dx] = False
+        elif dx < 0:
+            val_n[:, dx:] = False
         spatial_w = 1.0 if (dy == 0 or dx == 0) else 0.7071
         same_surface = valid & val_n & (np.abs(log_d - log_n) <= edge_threshold)
         w = np.where(same_surface, spatial_w, 0.0).astype(np.float32)
@@ -93,29 +94,34 @@ def _smooth_visibility_edge_aware(visibility: np.ndarray, depth: np.ndarray,
 def _pcss_penumbra_smooth(visibility: np.ndarray, depth: np.ndarray,
                           penumbra_px: np.ndarray) -> np.ndarray:
     """Blend depth-aware multi-scale visibility for PCSS-style contact-sharp to far-soft shadows."""
-    from scipy.ndimage import gaussian_filter
-
-    valid = depth > 0
-    log_d = np.log(np.maximum(depth, 1e-3)).astype(np.float32)
-
-    def _guided_vis(sig: float) -> np.ndarray:
-        mean_i = gaussian_filter(log_d, sig, mode='reflect')
-        mean_ii = gaussian_filter(log_d * log_d, sig, mode='reflect')
-        var_i = np.maximum(mean_ii - mean_i * mean_i, 0.0)
-        mean_p = gaussian_filter(visibility, sig, mode='reflect')
-        mean_ip = gaussian_filter(log_d * visibility, sig, mode='reflect')
-        cov_ip = mean_ip - mean_i * mean_p
-        a = cov_ip / (var_i + 0.005)
-        b = mean_p - a * mean_i
-        out = gaussian_filter(a, sig, mode='reflect') * log_d + gaussian_filter(b, sig, mode='reflect')
-        return np.clip(np.where(valid, out, visibility), 0.0, 1.0).astype(np.float32)
-
-    v_med = _guided_vis(2.0)
-    v_wide = _guided_vis(5.0)
+    # Convex weights with explicit depth support keep a valid receiver from
+    # borrowing visibility from a separate depth layer or a missing pixel.
+    v_med = _smooth_visibility_edge_aware(visibility, depth, stride=2)
+    v_wide = _smooth_visibility_edge_aware(v_med, depth, stride=4)
+    v_wide = _smooth_visibility_edge_aware(v_wide, depth, stride=4)
     t1 = np.clip(penumbra_px / 2.5, 0.0, 1.0)
     t2 = np.clip((penumbra_px - 2.5) / 4.5, 0.0, 1.0)
     blended = visibility * (1.0 - t1) + v_med * t1
     return np.clip(blended * (1.0 - t2) + v_wide * t2, 0.0, 1.0).astype(np.float32)
+
+
+def _shadow_depth_sampler(depth: np.ndarray, confidence: np.ndarray | None):
+    """Interpolate only continuous depth footprints and retain blocker confidence."""
+    stencil = np.ones((3, 3), np.uint8)
+    near = cv2.erode(depth, stencil)
+    far = cv2.dilate(depth, stencil)
+    mixed = (near <= 0.0) | (far > near * np.exp(0.08))
+    # Match the weak-depth band already used by the receiver-side shadow guard.
+    support = np.ones_like(depth) if confidence is None else np.clip(confidence / 0.25, 0.0, 1.0)
+    samples = np.stack((depth, support, mixed), axis=-1).astype(np.float32)
+
+    def sample(x, y):
+        nearest = cv2.remap(samples, x, y, cv2.INTER_NEAREST, borderMode=cv2.BORDER_CONSTANT)
+        linear = cv2.remap(samples, x, y, cv2.INTER_LINEAR, borderMode=cv2.BORDER_REPLICATE)
+        safe = np.where((nearest[..., 2] > 0)[..., None], nearest[..., :2], linear[..., :2])
+        return safe[..., 0], safe[..., 1]
+
+    return sample
 
 
 def _build_hiz_minmax_pyramid(depth_f32: np.ndarray, max_levels: int = 5) -> list[np.ndarray]:
@@ -167,7 +173,8 @@ def ray_visibility(points: np.ndarray, normals: np.ndarray, depth: np.ndarray,
                    light_radius: float = 0.0,
                    depth_confidence: np.ndarray | None = None,
                    organic_receiver_mask: np.ndarray | None = None,
-                   r_subject: float | None = None) -> np.ndarray:
+                   r_subject: float | None = None,
+                   bound_unseen_depth: bool = False) -> np.ndarray:
     """Approximate 2.5D visibility by marching camera-projected rays through the depth map.
 
     Features grazing- and slope-adaptive self-shadow bias, confidence-aware tolerances,
@@ -179,20 +186,7 @@ def ray_visibility(points: np.ndarray, normals: np.ndarray, depth: np.ndarray,
     direction = to_light / np.maximum(norm_len, 1e-8)
     base_bias = settings.shadow_bias_metric if depth_kind == 'metric' else settings.shadow_bias_relative
     depth_f32 = depth.astype(np.float32, copy=False)
-    if np.any(depth_f32 == 0.0):
-        invalid_support = (depth_f32 == 0.0).astype(np.float32)
-    else:
-        invalid_support = None
-
-    def sample_depth(x, y):
-        linear = cv2.remap(depth_f32, x, y, cv2.INTER_LINEAR, borderMode=cv2.BORDER_CONSTANT, borderValue=0)
-        if invalid_support is None:
-            return linear
-        missing = cv2.remap(invalid_support, x, y, cv2.INTER_LINEAR, borderMode=cv2.BORDER_CONSTANT, borderValue=0)
-        if np.any(missing > 0):
-            nearest = cv2.remap(depth_f32, x, y, cv2.INTER_NEAREST, borderMode=cv2.BORDER_CONSTANT, borderValue=0)
-            return np.where(missing > 0, nearest, linear)
-        return linear
+    sample_depth = _shadow_depth_sampler(depth_f32, depth_confidence)
     if depth_kind == 'relative':
         valid_d = depth_f32 > 0
         if np.any(valid_d):
@@ -267,12 +261,20 @@ def ray_visibility(points: np.ndarray, normals: np.ndarray, depth: np.ndarray,
     hiz_pyr = _build_hiz_minmax_pyramid(depth_f32) if use_hiz else None
     n_hiz_steps = int(np.clip(int(getattr(settings, "shadow_hiz_steps", 96)), 32, 256))
 
+    def surface_support(penetration, sampled):
+        # A single camera depth observes the front of a surface. Directional
+        # rays passing far behind it have no evidence of a solid intersection.
+        # Use a scale-relative uncertainty band with a continuous far edge.
+        thickness = np.maximum(0.10 * sampled, 4.0 * base_bias)
+        return np.clip((thickness - penetration) / (0.4 * thickness), 0.0, 1.0)
+
     def _evaluate_masked_step(
         mx: np.ndarray,
         my: np.ndarray,
         qz: np.ndarray,
         step: np.ndarray,
         sampled: np.ndarray,
+        blocker_conf: np.ndarray,
         bias_m: np.ndarray,
         inv_sw_m: np.ndarray,
         vis_m: np.ndarray,
@@ -288,10 +290,10 @@ def ray_visibility(points: np.ndarray, normals: np.ndarray, depth: np.ndarray,
             & (qz > 0.0) & (sampled > 0.0)
         )
         pen = (qz - bias_m) - sampled
-        vh = inside & (pen > 0.0)
+        vh = inside & (pen > 0.0) & (blocker_conf > 0.0)
         if not np.any(vh):
             return vis_m, blk_m, pen_m, bd_m
-        rh = np.where(vh, np.minimum(pen * inv_sw_m, 1.0), 0.0)
+        rh = np.where(vh, np.minimum(pen * inv_sw_m, 1.0) * blocker_conf, 0.0)
         if apply_thickness_guard and max_t is not None and inv_fade_w is not None:
             fade_m = np.clip((max_t - pen) * inv_fade_w, 0.0, 1.0)
             cand_m = vh & (pen < max_t)
@@ -315,6 +317,8 @@ def ray_visibility(points: np.ndarray, normals: np.ndarray, depth: np.ndarray,
                     f_cm[phantom_m] = 0.0
                 fade_m[cand_m] = f_cm
             rh *= fade_m
+        if bound_unseen_depth:
+            rh *= surface_support(pen, sampled)
         hm = rh > 0.15
         blk_m = np.where(hm, np.minimum(blk_m, step), blk_m)
         pen_m = np.where(hm, np.maximum(pen_m, pen), pen_m)
@@ -342,17 +346,17 @@ def ray_visibility(points: np.ndarray, normals: np.ndarray, depth: np.ndarray,
                     inv_z = np.float32(1.0) / safe_z
                     map_x = fx * (ox + dx * step) * inv_z + cx
                     map_y = cy - fy * (oy + dy * step) * inv_z
-                    sampled = sample_depth(map_x, map_y)
+                    sampled, blocker_conf = sample_depth(map_x, map_y)
                     inside = (
                         (map_x >= 1.0) & (map_x < (w - 1))
                         & (map_y >= 1.0) & (map_y < (h - 1))
                         & (qz > 0.0) & (sampled > 0.0)
                     )
                     penetration = (qz - bias_map) - sampled
-                    valid_hit = inside & (penetration > 0.0)
+                    valid_hit = inside & (penetration > 0.0) & (blocker_conf > 0.0)
                     if not np.any(valid_hit):
                         continue
-                    raw_hit = np.where(valid_hit, np.minimum(penetration * inv_soft_width, 1.0), 0.0)
+                    raw_hit = np.where(valid_hit, np.minimum(penetration * inv_soft_width, 1.0) * blocker_conf, 0.0)
                     if max_t is not None and inv_fade_w is not None:
                         fade = np.clip((max_t - penetration) * inv_fade_w, 0.0, 1.0)
                         cand = valid_hit & (penetration < max_t)
@@ -376,6 +380,8 @@ def ray_visibility(points: np.ndarray, normals: np.ndarray, depth: np.ndarray,
                                 f_c[phantom] = 0.0
                             fade[cand] = f_c
                         raw_hit *= fade
+                    if bound_unseen_depth:
+                        raw_hit *= surface_support(penetration, sampled)
                     hit_mask = raw_hit > 0.15
                     blk_acc = np.where(hit_mask, np.minimum(blk_acc, step), blk_acc)
                     pen_acc = np.where(hit_mask, np.maximum(pen_acc, penetration), pen_acc)
@@ -413,9 +419,10 @@ def ray_visibility(points: np.ndarray, normals: np.ndarray, depth: np.ndarray,
                     my = cy - fy * (oy_m + dy_m * step) * inv_z
                     mx_buf[:n_pts] = mx
                     my_buf[:n_pts] = my
-                    sampled = sample_depth(mx_buf.reshape(rows_blk, w), my_buf.reshape(rows_blk, w)).ravel()[:n_pts]
+                    sampled, blocker_conf = sample_depth(mx_buf.reshape(rows_blk, w), my_buf.reshape(rows_blk, w))
                     vis_m, blk_m, pen_m, bd_m = _evaluate_masked_step(
-                        mx, my, qz, step, sampled, bias_m, inv_sw_m, vis_m, blk_m, pen_m, bd_m,
+                        mx, my, qz, step, sampled.ravel()[:n_pts], blocker_conf.ravel()[:n_pts],
+                        bias_m, inv_sw_m, vis_m, blk_m, pen_m, bd_m,
                     )
                 vis_acc[ys_m, xs_m] = vis_m
                 blk_acc[ys_m, xs_m] = blk_m
@@ -522,9 +529,10 @@ def ray_visibility(points: np.ndarray, normals: np.ndarray, depth: np.ndarray,
                     my = cy - fy * (oy_m + dy_m * st) * inv_z
                     mx_buf[:n_pts] = mx
                     my_buf[:n_pts] = my
-                    sampled = sample_depth(mx_buf.reshape(rows_blk, w), my_buf.reshape(rows_blk, w)).ravel()[:n_pts]
+                    sampled, blocker_conf = sample_depth(mx_buf.reshape(rows_blk, w), my_buf.reshape(rows_blk, w))
                     vis_m, blk_m, pen_m, bd_m = _evaluate_masked_step(
-                        mx, my, qz, st, sampled, bias_m, inv_sw_m, vis_m, blk_m, pen_m, bd_m,
+                        mx, my, qz, st, sampled.ravel()[:n_pts], blocker_conf.ravel()[:n_pts],
+                        bias_m, inv_sw_m, vis_m, blk_m, pen_m, bd_m,
                     )
                 vis_acc[ys_s, xs_s] = vis_m
                 blk_acc[ys_s, xs_s] = blk_m
@@ -554,13 +562,13 @@ def ray_visibility(points: np.ndarray, normals: np.ndarray, depth: np.ndarray,
             inv_z = np.float32(1.0) / np.maximum(qz, 1e-5)
             mx = fx * (cox + cdx * u_c) * inv_z + cx
             my = cy - fy * (coy + cdy * u_c) * inv_z
-            sampled = cv2.remap(depth_f32, mx, my, cv2.INTER_NEAREST, borderMode=cv2.BORDER_CONSTANT, borderValue=0)
+            sampled, blocker_conf = sample_depth(mx, my)
             inside = (mx >= 1.0) & (mx < (w - 1)) & (my >= 1.0) & (my < (h - 1)) & (qz > 0.0) & (sampled > 0.0)
             pen = (qz - c_bias) - sampled
             vh = inside & (pen > 0.0) & (pen < c_dist * 1.5 + c_bias)
             if not np.any(vh):
                 continue
-            rh = np.where(vh, np.minimum(pen * c_inv_sw, 1.0), 0.0)
+            rh = np.where(vh, np.minimum(pen * c_inv_sw, 1.0) * blocker_conf, 0.0)
             bd_c = np.where(rh > 0.15, np.minimum(bd_c, sampled), bd_c)
             vis_c = np.minimum(vis_c, 1.0 - rh)
         return vis_c, bd_c
@@ -742,6 +750,9 @@ def scene_shadow_visibility(scene: SceneBuffers, camera: CameraModel, points: np
     if bool(getattr(settings, "shadow_contact_pass", False)):
         from .geometry import estimate_subject_bounding_sphere
         _, r_subj, _, _ = estimate_subject_bounding_sphere(scene, points=points, camera=camera)
+    blocker_confidence = scene.depth_confidence
+    if scene.geometry_confidence is not None:
+        blocker_confidence = np.minimum(blocker_confidence, scene.geometry_confidence)
 
     if light_positions is not None:
         vec = light_positions - points
@@ -749,7 +760,7 @@ def scene_shadow_visibility(scene: SceneBuffers, camera: CameraModel, points: np
         vis = ray_visibility(
             points, normals, scene.depth, camera, vec, dist,
             scene.depth_kind, settings, light_radius=light_radius,
-            depth_confidence=scene.depth_confidence,
+            depth_confidence=blocker_confidence,
             organic_receiver_mask=org_arg,
             r_subject=r_subj,
         )
@@ -780,9 +791,10 @@ def scene_shadow_visibility(scene: SceneBuffers, camera: CameraModel, points: np
         vis = ray_visibility(
             points, normals, scene.depth, camera, directional_vectors, max_dist,
             scene.depth_kind, settings, light_radius=light_radius,
-            depth_confidence=scene.depth_confidence,
+            depth_confidence=blocker_confidence,
             organic_receiver_mask=org_arg,
             r_subject=r_subj,
+            bound_unseen_depth=scene.has_inferred_depth and settings.shadow_max_thickness is None,
         )
 
     if getattr(settings, "protect_sky", True):

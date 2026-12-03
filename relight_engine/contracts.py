@@ -101,6 +101,11 @@ class SceneBuffers:
     def shape(self) -> tuple[int, int]:
         return self.depth.shape
 
+    @property
+    def has_inferred_depth(self) -> bool:
+        depth_metadata = self.metadata.get("depth")
+        return isinstance(depth_metadata, dict) and bool(depth_metadata.get("model_id"))
+
     def validate(self) -> None:
         if self.depth_kind not in ('metric', 'relative'):
             raise ValueError("depth_kind must be 'metric' or 'relative'.")
@@ -221,11 +226,15 @@ class Light:
     spot_outer_angle_deg: float = 40.0                      # spotlight zero-intensity cutoff half-angle (degrees)
     intensity_mode: IntensityMode = 'artistic'              # 'artistic' or calibrated 'physical'
 
+    reference_distance: Optional[float] = None
+
     @property
     def resolved_id(self) -> str:
         return self.light_id if (self.light_id and self.light_id.strip()) else self.name
 
     def validate(self) -> None:
+        if self.reference_distance is not None and (not np.isfinite(self.reference_distance) or self.reference_distance <= 0):
+            raise ValueError("reference_distance must be positive and finite")
         if not self.name.strip():
             raise ValueError('Light name cannot be empty.')
         if self.kind not in ('directional', 'point', 'area', 'spot', 'rim', 'hemisphere', 'ring'):
@@ -468,7 +477,7 @@ class EngineSettings:
     normal_depth_fusion: bool = False
     clean_depth_skirt: bool = False
     micro_normal_bump: float = 0.0
-    area_shadow_samples: int = 1
+    area_shadow_samples: int = 4
     virtual_studio_reflection: bool = False
     auto_conductor_calibration: bool = False
     physical_bounce: bool = False
@@ -809,3 +818,4 @@ class RelightResult:
     shadow_visibility: np.ndarray
     geometry_confidence: np.ndarray
     metrics: dict
+    diagnostics: dict[str, np.ndarray] | None = None

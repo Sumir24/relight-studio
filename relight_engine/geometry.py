@@ -579,6 +579,7 @@ def compute_depth_normal_consistency(
     disagreement = np.clip(0.5 * (1.0 - cos_sim), 0.0, 1.0).astype(np.float32)
     return {
         "cos_similarity": cos_sim,
+        "depth_support": depth_rel,
         "disagreement": disagreement,
         "mean_angle_deg": float(np.mean(angles[support])) if np.any(support) else 0.0,
         "p95_angle_deg": float(np.percentile(angles[support], 95)) if np.any(support) else 0.0,
@@ -621,7 +622,10 @@ def prepare_geometry(
             prior = scene.depth_confidence
         consistency = compute_depth_normal_consistency(points, scene.depth, normals)
         cons_w = 1.0 - 0.85 * np.asarray(consistency["disagreement"])
-        geometry_confidence = (np.asarray(prior, dtype=np.float32) * cons_w).astype(np.float32)
+        # Agreement alone doesn't validate a pixel on a discontinuity: both
+        # normal estimates can agree with the same one-sided surface tangent.
+        support = np.minimum(prior, consistency["depth_support"]) if scene.geometry_confidence is None else prior
+        geometry_confidence = (support * cons_w).astype(np.float32)
         geometry_confidence[lengths[..., 0] < 1e-6] = 0.0
     else:
         normals, geometry_confidence = estimate_normals(

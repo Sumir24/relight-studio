@@ -713,8 +713,11 @@ def _relative_point_attenuation(
     *,
     fixed_subject_falloff: bool,
     r_subject: float | None = None,
+    reference_distance: float | None = None,
 ) -> np.ndarray:
     """Compute distance attenuation for point/spot/area lights."""
+    if reference_distance is not None:
+        return eff_strength / np.maximum((dist / reference_distance) ** 2, 0.0625)
     if scene.depth_kind == 'metric':
         return (eff_strength / np.maximum(dist * dist, 0.04)).astype(np.float32)
     if fixed_subject_falloff:
@@ -851,6 +854,7 @@ def _light_contribution(scene: SceneBuffers, camera: CameraModel, points: np.nda
             attenuation = _relative_point_attenuation(
                 dist, scene, points, eff_strength,
                 fixed_subject_falloff=use_fixed_falloff,
+                reference_distance=light.reference_distance,
                 r_subject=r_subject_cached,
             )
         if spot_dir is not None:
@@ -861,16 +865,23 @@ def _light_contribution(scene: SceneBuffers, camera: CameraModel, points: np.nda
             visibility = np.broadcast_to(np.asarray(precomputed_vis, dtype=np.float32), (h, w))
         elif light.casts_shadows:
             if getattr(settings, "shadow_half_res", False) and max(h, w) > 512:
+                from .geometry import backproject_depth
                 scale_s = 448.0 / float(max(h, w))
                 hs = max(32, int(round(h * scale_s)))
                 ws = max(32, int(round(w * scale_s)))
                 from .preview import depth_guided_upsample_batch
+
+                def geometry_sample(field):
+                    return cv2.resize(field, (ws, hs), interpolation=cv2.INTER_NEAREST_EXACT)
+
                 sc_s = SceneBuffers(
                     rgb_srgb=cv2.resize(scene.rgb_srgb, (ws, hs), interpolation=cv2.INTER_AREA),
-                    depth=cv2.resize(scene.depth, (ws, hs), interpolation=cv2.INTER_NEAREST),
-                    depth_confidence=cv2.resize(scene.depth_confidence, (ws, hs), interpolation=cv2.INTER_AREA),
+                    depth=geometry_sample(scene.depth),
+                    metadata=scene.metadata,
+                    depth_confidence=geometry_sample(scene.depth_confidence),
                     lightable_mask=cv2.resize(scene.lightable_mask, (ws, hs), interpolation=cv2.INTER_AREA),
                     depth_kind=scene.depth_kind,
+                    geometry_confidence=None if scene.geometry_confidence is None else geometry_sample(scene.geometry_confidence),
                 )
                 cam_s = CameraModel(
                     camera.fx * (ws / float(w)),
@@ -878,8 +889,8 @@ def _light_contribution(scene: SceneBuffers, camera: CameraModel, points: np.nda
                     (camera.cx + 0.5) * (ws / float(w)) - 0.5,
                     (camera.cy + 0.5) * (hs / float(h)) - 0.5,
                 )
-                pts_s = cv2.resize(points, (ws, hs), interpolation=cv2.INTER_NEAREST)
-                nrm_s = _normalize(cv2.resize(normals, (ws, hs), interpolation=cv2.INTER_NEAREST))
+                pts_s = backproject_depth(sc_s.depth, cam_s)
+                nrm_s = _normalize(geometry_sample(normals))
                 pos_s = np.broadcast_to(pos[:1, :1, :], (hs, ws, 3)) if pos is not None else None
                 dir_s = (
                     np.broadcast_to(d[:1, :1, :], (hs, ws, 3))
@@ -889,9 +900,10 @@ def _light_contribution(scene: SceneBuffers, camera: CameraModel, points: np.nda
                 vis_lo = scene_shadow_visibility(
                     sc_s, cam_s, pts_s, nrm_s, pos_s, dir_s, settings, light_radius=eff_radius,
                 )
-                visibility = np.clip(
-                    depth_guided_upsample_batch([vis_lo], scene.depth, sc_s.depth, depth_sigma=0.025)[0], 0.0, 1.0
-                ).astype(np.float32)
+                occlusion = depth_guided_upsample_batch(
+                    [1.0 - vis_lo], scene.depth, sc_s.depth, depth_sigma=0.025,
+                )[0]
+                visibility = 1.0 - np.clip(occlusion, 0.0, 1.0)
             else:
                 visibility = scene_shadow_visibility(
                     scene, camera, points, normals, pos,
@@ -1283,6 +1295,7 @@ def _evaluate_virtual_studio_reflection(
             atten = _relative_point_attenuation(
                 dist, scene, points, eff_str,
                 fixed_subject_falloff=use_fixed_falloff,
+                reference_distance=light.reference_distance,
                 r_subject=r_subject_cached,
             )
             ang_light = np.arctan(eff_radius / np.maximum(dist, 0.25))

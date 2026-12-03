@@ -148,7 +148,10 @@ def _depth_guided_smooth(
             elif dx < 0:
                 vn[:, dx:] = False
             dg = guide - gn
-            w_n = np.where(valid & vn, np.float32(spatial_w) * np.exp(np.maximum(dg * dg * inv_2sig_d, -20.0)), np.float32(0.0))
+            # Reject strong cliffs without treating a sloped surface sampled
+            # several pixels away as an isolated neighbour.
+            same_surface = valid & vn & (np.abs(dg) <= 0.5)
+            w_n = np.where(same_surface, np.float32(spatial_w) * np.exp(dg * dg * inv_2sig_d), np.float32(0.0))
             acc += w_n * pn
             wsum += w_n
         return (acc / np.maximum(wsum, np.float32(1e-6))).astype(np.float32)
@@ -160,7 +163,8 @@ def _depth_guided_smooth(
 
 
 def _active_blend_mask(
-    scene: SceneBuffers, geometry_confidence: np.ndarray, settings: EngineSettings
+    scene: SceneBuffers, geometry_confidence: np.ndarray, settings: EngineSettings,
+    *, continuous_confidence: bool = False,
 ) -> np.ndarray:
     mask = np.clip(scene.lightable_mask, 0, 1).astype(np.float32, copy=True)
     if scene.protected_mask is not None:
@@ -180,11 +184,102 @@ def _active_blend_mask(
     else:
         conf_weight = (conf >= min_c).astype(np.float32)
     from .confidence import relightability
+    # Relative monocular depth often carries a conservative confidence prior.
+    # Carry it into replacement gain even when it exceeds the validity ramp.
+    inferred_relative = scene.depth_kind == "relative" and scene.has_inferred_depth
     mask *= relightability(
-        scene.depth > 0, conf_weight, scene.material_confidence,
-        source=scene.metadata.get("render_source_confidence"),
+        scene.depth > 0,
+        conf_weight * conf if continuous_confidence or inferred_relative else conf_weight,
+        scene.material_confidence,
+        source=None if continuous_confidence else scene.metadata.get("render_source_confidence"),
     )
     return np.clip(mask, 0, 1).astype(np.float32)
+
+
+def _fixture_reflectance(scene: SceneBuffers, original: np.ndarray, use_albedo: bool) -> np.ndarray:
+    """Estimate the diffuse response only. The photographed plate remains independent."""
+    if use_albedo and scene.albedo is not None:
+        return srgb_to_linear(scene.albedo)
+
+    if scene.source_shading is not None and scene.albedo is None:
+        shading = np.asarray(scene.source_shading, dtype=np.float32)
+        if shading.ndim == 2:
+            shading = shading[..., None]
+        # Near-black observations carry too little signal for unconstrained inversion.
+        return np.clip(original / np.clip(shading, 0.25, 4.0), 0, 1)
+
+    # A face mask supplies a weak shared-material prior when intrinsic maps
+    # are missing. Estimate broad illumination separately for each person.
+    faces = [mask for name, mask in scene.instance_masks.items() if name.startswith("face__")]
+    if not faces and "face" in scene.semantic_masks:
+        faces = [scene.semantic_masks["face"]]
+    if not faces:
+        return original
+    log_y = np.log(np.maximum(luminance(original), 0.004))
+    reflectance = original.copy()
+    covered = np.zeros(scene.shape, dtype=np.float32)
+    for face in faces:
+        mask = np.clip(np.asarray(face, dtype=np.float32), 0, 1) * (scene.depth > 0)
+        inside = mask > 0.5
+        area = np.count_nonzero(inside)
+        if area < 64:
+            continue
+        # Smooth in log exposure within the matte to keep pores, facial hair
+        # and small features, and prevent bright walls entering the estimate.
+        sigma = max(2.0, np.sqrt(area) * 0.045)
+        support = cv2.GaussianBlur(mask, (0, 0), sigma)
+        base = cv2.GaussianBlur(mask * log_y, (0, 0), sigma) / np.maximum(support, 1e-5)
+        anchor = np.median(base[inside])
+        gain = np.exp(np.clip(anchor - base, -np.log(4.0), np.log(4.0)))
+        weight = np.minimum(mask, 1.0 - covered)
+        covered += weight
+        reflectance += original * ((gain - 1.0) * weight)[..., None]
+    return np.clip(reflectance, 0, 1)
+
+
+def compose_additive(
+    scene: SceneBuffers,
+    diffuse_irradiance: np.ndarray,
+    specular_radiance: np.ndarray,
+    geometry_confidence: np.ndarray,
+    settings: EngineSettings,
+    *,
+    use_albedo: bool,
+    return_diagnostics: bool,
+) -> tuple[np.ndarray, np.ndarray, dict[str, np.ndarray] | None]:
+    """Add reflected virtual radiance to the photograph in linear RGB."""
+    original = srgb_to_linear(scene.rgb_srgb)
+    reflectance = _fixture_reflectance(scene, original, use_albedo)
+    weight = _active_blend_mask(scene, geometry_confidence, settings, continuous_confidence=True)
+    weight = weight[..., None] * settings.output_exposure
+    diffuse = np.maximum(diffuse_irradiance, 0.0) * reflectance * weight
+    specular = np.maximum(specular_radiance, 0.0) * (weight * settings.specular_scale)
+    contribution = diffuse + specular
+    before_tone = original + contribution
+    # Use the existing display-shoulder limits on the increment. A global tone
+    # curve could otherwise alter a channel that received no virtual light.
+    filmic = settings.filmic_highlight_rolloff or settings.tone_mapping in ("aces", "agx")
+    threshold, width = (0.80, 0.12) if filmic else (0.82, 0.10)
+    knee = np.maximum(original, threshold)
+    headroom = np.maximum((threshold + width) - knee, 0.0)
+    excess = np.maximum(before_tone - knee, 0.0)
+    normalized = excess / np.maximum(headroom, 1e-6)
+    compressed = headroom * (np.tanh(normalized) if filmic else -np.expm1(-normalized))
+    display = np.where(excess > 0.0, knee + compressed, before_tone)
+    out = np.where(display > original, linear_to_srgb(display), scene.rgb_srgb)
+    # Linear encode/decode round-off must never lower the original channel.
+    out = np.maximum(out, scene.rgb_srgb).astype(np.float32)
+    ratio = 1.0 + luminance(diffuse) / np.maximum(luminance(original), 1e-4)
+    diagnostics = None
+    if return_diagnostics:
+        diagnostics = {
+            "reflectance_linear": reflectance,
+            "diffuse_linear": diffuse,
+            "specular_linear": specular,
+            "contribution_linear": contribution,
+            "before_tone_linear": before_tone,
+        }
+    return out, ratio, diagnostics
 
 
 def _apply_highlight_shoulder(

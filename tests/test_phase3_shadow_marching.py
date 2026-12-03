@@ -291,3 +291,25 @@ def test_hiz_shadow_runtime_within_budget():
     dt = time.perf_counter() - t0
     assert float(np.min(vis)) < 0.3
     assert dt < 1.2, f"Hi-Z 448x448 march exceeded budget: {dt:.3f}s"
+
+def test_directional_shadow_of_detached_blocker_lands_at_projected_offset():
+    from relight_engine.shadows import scene_shadow_visibility
+
+    h, w = 72, 100
+    camera = CameraModel(100, 100, 50, 36)
+    depth = np.full((h, w), 3.0, np.float32)
+    depth[18:54, 47:54] = 2.0
+    points = backproject_depth(depth, camera)
+    normals = np.zeros_like(points)
+    normals[..., 2] = -1
+    scene = SceneBuffers(np.full_like(points, 0.5), depth, np.ones_like(depth),
+                         np.ones_like(depth), "metric", normals=normals,
+                         metadata={"depth": {"model_id": "synthetic-monocular"}})
+    for sign in (-1, 1):
+        direction = np.broadcast_to(np.array([sign * 0.45, 0, -1], np.float32), points.shape)
+        for marcher in ("legacy", "hiz"):
+            visibility = scene_shadow_visibility(scene, camera, points, normals, None, direction,
+                                                 EngineSettings(shadow_marcher=marcher))
+            # A 1-unit depth gap displaces the projected shadow 100*0.45/3 = 15 pixels.
+            assert visibility[36, 50 - sign * 15] < 0.5
+            assert visibility[36, 50 - sign * 6] > 0.95

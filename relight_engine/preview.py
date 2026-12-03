@@ -183,11 +183,17 @@ def depth_guided_upsample_batch(
     x0_ix = x0[None, :]
     x1_ix = x1[None, :]
 
-    w00 = (1.0 - wy) * (1.0 - wx) * np.exp(np.maximum((log_hi - log_lo[y0_ix, x0_ix]) ** 2 * inv_2sig2, -20.0)) + np.float32(1e-6)
-    w01 = (1.0 - wy) * wx * np.exp(np.maximum((log_hi - log_lo[y0_ix, x1_ix]) ** 2 * inv_2sig2, -20.0)) + np.float32(1e-6)
-    w10 = wy * (1.0 - wx) * np.exp(np.maximum((log_hi - log_lo[y1_ix, x0_ix]) ** 2 * inv_2sig2, -20.0)) + np.float32(1e-6)
-    w11 = wy * wx * np.exp(np.maximum((log_hi - log_lo[y1_ix, x1_ix]) ** 2 * inv_2sig2, -20.0)) + np.float32(1e-6)
-    inv_den = np.float32(1.0) / (w00 + w01 + w10 + w11)
+    def affinity(y, x, spatial):
+        delta = log_hi - log_lo[y, x]
+        valid = (depth_hi > 0) & (depth_lo[y, x] > 0) & (np.abs(delta) <= 0.08)
+        return np.where(valid, spatial * np.exp(delta**2 * inv_2sig2), 0.0)
+
+    w00 = affinity(y0_ix, x0_ix, (1.0 - wy) * (1.0 - wx))
+    w01 = affinity(y0_ix, x1_ix, (1.0 - wy) * wx)
+    w10 = affinity(y1_ix, x0_ix, wy * (1.0 - wx))
+    w11 = affinity(y1_ix, x1_ix, wy * wx)
+    den = w00 + w01 + w10 + w11
+    inv_den = np.divide(1.0, den, out=np.zeros_like(den), where=den > 0)
 
     outputs: list[np.ndarray] = []
     for f in low_fields:
@@ -219,7 +225,7 @@ def depth_guided_upsample(
 ) -> np.ndarray:
     """Fast 4-tap Joint Bilateral Upsample guided strictly by log-depth boundaries.
 
-    Preserves sharp occlusion silhouettes across depth discontinuities while preventing
-    texture/albedo bleed into lighting or visibility buffers.
+    Prevents cross-surface lighting bleed. Pixels without a matching depth sample
+    get zero, so visibility callers should resample occlusion (1 - visibility).
     """
     return depth_guided_upsample_batch([low_field], depth_hi, depth_lo, depth_sigma=depth_sigma)[0]
