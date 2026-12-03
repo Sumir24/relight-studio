@@ -1,0 +1,1223 @@
+{
+  "benchmark_lock_sha256": "b672ac73f11a65b23c822fa007cff2ef82f68401e30ac130685d7d9465996478",
+  "cases": [
+    {
+      "do_nothing": {
+        "de2000": 18.8317472,
+        "edge_halo": null,
+        "linear_mae": 0.3002599,
+        "linear_rmse": 0.3926708,
+        "lpips": 0.306196,
+        "outside_lpips": null,
+        "outside_mae": null,
+        "ssim": 0.7068207
+      },
+      "domain": "interior",
+      "id": "everett_dining1",
+      "input": "e05fcb691f84920b02fc3ce96a129aa084952cb0451397134b6c849cc47eb94e:74acd2a862eed5913be09a849bfc50fed0404b0b6d600d442e61ed410ed64f2e",
+      "outside_pixels": 0,
+      "render": {
+        "de2000": 23.4455377,
+        "edge_halo": null,
+        "linear_mae": 0.3377893,
+        "linear_rmse": 0.4648222,
+        "lpips": 0.3310522,
+        "outside_lpips": null,
+        "outside_mae": null,
+        "ssim": 0.6878962
+      },
+      "suite": "mit"
+    },
+    {
+      "do_nothing": {
+        "de2000": 21.577484,
+        "edge_halo": null,
+        "linear_mae": 0.3210148,
+        "linear_rmse": 0.4006537,
+        "lpips": 0.2748369,
+        "outside_lpips": null,
+        "outside_mae": null,
+        "ssim": 0.711813
+      },
+      "domain": "interior",
+      "id": "everett_dining2",
+      "input": "a1e09297f2e731b35e31ab691c0e8fddc91f67f54a276e78f8e7d16394a2af94:0841f39fc09fd2f11a8c5dbc9266e8d989e442e40516826d7daf354d4c4fb34d",
+      "outside_pixels": 0,
+      "render": {
+        "de2000": 23.5213695,
+        "edge_halo": null,
+        "linear_mae": 0.2916077,
+        "linear_rmse": 0.4315733,
+        "lpips": 0.2849375,
+        "outside_lpips": null,
+        "outside_mae": null,
+        "ssim": 0.6890313
+      },
+      "suite": "mit"
+    },
+    {
+      "do_nothing": {
+        "de2000": 19.4365012,
+        "edge_halo": null,
+        "linear_mae": 0.2079924,
+        "linear_rmse": 0.3396455,
+        "lpips": 0.2295439,
+        "outside_lpips": null,
+        "outside_mae": null,
+        "ssim": 0.6518425
+      },
+      "domain": "interior",
+      "id": "everett_kitchen12",
+      "input": "b36502b7d1984707f6ddf8aa26d5a80480c4ea499cc0b97252edbdefb96782d4:88d0eb9bde8f625866e6eb65e119a48d157d7a668b198a94a71000539cd66a17",
+      "outside_pixels": 0,
+      "render": {
+        "de2000": 18.4022401,
+        "edge_halo": null,
+        "linear_mae": 0.1918069,
+        "linear_rmse": 0.334923,
+        "lpips": 0.21926,
+        "outside_lpips": null,
+        "outside_mae": null,
+        "ssim": 0.6666043
+      },
+      "suite": "mit"
+    },
+    {
+      "do_nothing": {
+        "de2000": 18.7659908,
+        "edge_halo": null,
+        "linear_mae": 0.187524,
+        "linear_rmse": 0.3124173,
+        "lpips": 0.2615587,
+        "outside_lpips": null,
+        "outside_mae": null,
+        "ssim": 0.6266906
+      },
+      "domain": "interior",
+      "id": "everett_kitchen14",
+      "input": "f59a016bd1798f8996b8164f4dedb65b41571640f55584a92d212fe8376e33e8:eeb1da8bc9ba2f71736d28678e15255d336a7908a6fc237fab3386426082b14d",
+      "outside_pixels": 0,
+      "render": {
+        "de2000": 18.1937403,
+        "edge_halo": null,
+        "linear_mae": 0.1836221,
+        "linear_rmse": 0.3199911,
+        "lpips": 0.2621244,
+        "outside_lpips": null,
+        "outside_mae": null,
+        "ssim": 0.6369444
+      },
+      "suite": "mit"
+    },
+    {
+      "do_nothing": {
+        "de2000": 16.8014005,
+        "edge_halo": null,
+        "linear_mae": 0.1696206,
+        "linear_rmse": 0.305572,
+        "lpips": 0.2610154,
+        "outside_lpips": null,
+        "outside_mae": null,
+        "ssim": 0.6314805
+      },
+      "domain": "interior",
+      "id": "everett_kitchen17",
+      "input": "7c3bbd5bb728d5203b4023f89e5c81e0461699e4f8d6b881b63d0fb857fcd249:0ef2251524acc4d93db01f5658edf7ec07694089973f12cb9a16f0b7ba1ee026",
+      "outside_pixels": 0,
+      "render": {
+        "de2000": 16.953182,
+        "edge_halo": null,
+        "linear_mae": 0.1520734,
+        "linear_rmse": 0.2876362,
+        "lpips": 0.2713232,
+        "outside_lpips": null,
+        "outside_mae": null,
+        "ssim": 0.6346335
+      },
+      "suite": "mit"
+    },
+    {
+      "do_nothing": {
+        "de2000": 19.4590086,
+        "edge_halo": null,
+        "linear_mae": 0.1909742,
+        "linear_rmse": 0.3145096,
+        "lpips": 0.2357818,
+        "outside_lpips": null,
+        "outside_mae": null,
+        "ssim": 0.7051519
+      },
+      "domain": "interior",
+      "id": "everett_kitchen18",
+      "input": "d2f5f2e9714f9448b1cac3af7cfe26aface4f6619bb68b19074ef64a5f769e57:251ac61222a20b3375a3a4839649dc2ae5f4c325d23144b42a4b4f65f81de643",
+      "outside_pixels": 0,
+      "render": {
+        "de2000": 17.2696911,
+        "edge_halo": null,
+        "linear_mae": 0.173366,
+        "linear_rmse": 0.3098359,
+        "lpips": 0.2377168,
+        "outside_lpips": null,
+        "outside_mae": null,
+        "ssim": 0.7034838
+      },
+      "suite": "mit"
+    },
+    {
+      "do_nothing": {
+        "de2000": 18.8047154,
+        "edge_halo": null,
+        "linear_mae": 0.2201337,
+        "linear_rmse": 0.3168515,
+        "lpips": 0.3486999,
+        "outside_lpips": null,
+        "outside_mae": null,
+        "ssim": 0.56984
+      },
+      "domain": "interior",
+      "id": "everett_kitchen2",
+      "input": "2ca4375d3d670fa257369e86483962df850b917223fe7c0725e256b740a04369:bc1e7ad82d4a2788cb384b7d881677fbf6d8db29d922bd9559d7f8ba756339fb",
+      "outside_pixels": 0,
+      "render": {
+        "de2000": 20.0357083,
+        "edge_halo": null,
+        "linear_mae": 0.2203703,
+        "linear_rmse": 0.3522807,
+        "lpips": 0.3689587,
+        "outside_lpips": null,
+        "outside_mae": null,
+        "ssim": 0.5443638
+      },
+      "suite": "mit"
+    },
+    {
+      "do_nothing": {
+        "de2000": 20.8704398,
+        "edge_halo": null,
+        "linear_mae": 0.2546289,
+        "linear_rmse": 0.36343,
+        "lpips": 0.2634073,
+        "outside_lpips": null,
+        "outside_mae": null,
+        "ssim": 0.601761
+      },
+      "domain": "interior",
+      "id": "everett_kitchen4",
+      "input": "639d53c6df1188658e0611415f05f9be47c8ea8b79cac868fb86626c4d3e9c3d:818d70f83f0293754e4facd38059ea22d7dc648b34367237f955eeb3fe4e66b7",
+      "outside_pixels": 0,
+      "render": {
+        "de2000": 20.02233,
+        "edge_halo": null,
+        "linear_mae": 0.2199226,
+        "linear_rmse": 0.3313781,
+        "lpips": 0.2844056,
+        "outside_lpips": null,
+        "outside_mae": null,
+        "ssim": 0.594043
+      },
+      "suite": "mit"
+    },
+    {
+      "do_nothing": {
+        "de2000": 20.3481521,
+        "edge_halo": null,
+        "linear_mae": 0.245469,
+        "linear_rmse": 0.3644714,
+        "lpips": 0.2707056,
+        "outside_lpips": null,
+        "outside_mae": null,
+        "ssim": 0.635681
+      },
+      "domain": "interior",
+      "id": "everett_kitchen5",
+      "input": "940502107f2629aa288e8f10b4d9840dd22cc36f24c327a5d25cb9b04e2c994c:06a0c7776df162e8b7dae9eb384e59acff636cfa93ec138d0200f305f1e94b2b",
+      "outside_pixels": 0,
+      "render": {
+        "de2000": 20.385868,
+        "edge_halo": null,
+        "linear_mae": 0.2317118,
+        "linear_rmse": 0.3678782,
+        "lpips": 0.2726065,
+        "outside_lpips": null,
+        "outside_mae": null,
+        "ssim": 0.6237357
+      },
+      "suite": "mit"
+    },
+    {
+      "do_nothing": {
+        "de2000": 17.4753673,
+        "edge_halo": null,
+        "linear_mae": 0.2384295,
+        "linear_rmse": 0.3568076,
+        "lpips": 0.2668397,
+        "outside_lpips": null,
+        "outside_mae": null,
+        "ssim": 0.6224311
+      },
+      "domain": "interior",
+      "id": "everett_kitchen6",
+      "input": "84f89f6eb73a81f7b6d9f503a5e838de985ad8ffd261bc8937b8e4f5a694e89c:30b8718831555f39960cc9e7e45868ba54891a2befa788de1c5903c374e2ea1c",
+      "outside_pixels": 0,
+      "render": {
+        "de2000": 16.0540029,
+        "edge_halo": null,
+        "linear_mae": 0.190449,
+        "linear_rmse": 0.3088991,
+        "lpips": 0.2455638,
+        "outside_lpips": null,
+        "outside_mae": null,
+        "ssim": 0.6425837
+      },
+      "suite": "mit"
+    },
+    {
+      "do_nothing": {
+        "de2000": 18.0802851,
+        "edge_halo": null,
+        "linear_mae": 0.1901475,
+        "linear_rmse": 0.2942754,
+        "lpips": 0.2489185,
+        "outside_lpips": null,
+        "outside_mae": null,
+        "ssim": 0.6245886
+      },
+      "domain": "interior",
+      "id": "everett_kitchen7",
+      "input": "aaf6ecea227238b341bc79ba27f41aec05b0536b261e46ad7fb0c40e30cd8d58:69e587425e117d79cbe973fc592253b8c1e45d6c57df7b51bd78255ae18d854e",
+      "outside_pixels": 0,
+      "render": {
+        "de2000": 15.8445104,
+        "edge_halo": null,
+        "linear_mae": 0.1450118,
+        "linear_rmse": 0.2570077,
+        "lpips": 0.2250408,
+        "outside_lpips": null,
+        "outside_mae": null,
+        "ssim": 0.640331
+      },
+      "suite": "mit"
+    },
+    {
+      "do_nothing": {
+        "de2000": 21.205709,
+        "edge_halo": null,
+        "linear_mae": 0.2482806,
+        "linear_rmse": 0.3771981,
+        "lpips": 0.2621935,
+        "outside_lpips": null,
+        "outside_mae": null,
+        "ssim": 0.6255934
+      },
+      "domain": "interior",
+      "id": "everett_kitchen8",
+      "input": "3b46ca3591876c1590f8bdd46bee675728a6bcf0eec5abfac086481f47ea3448:b9c21dd847eccf80c33ec88784f2888bbd3ed1de48fd48f4eed9394af4fd344c",
+      "outside_pixels": 0,
+      "render": {
+        "de2000": 20.6340558,
+        "edge_halo": null,
+        "linear_mae": 0.2124839,
+        "linear_rmse": 0.3608868,
+        "lpips": 0.2542194,
+        "outside_lpips": null,
+        "outside_mae": null,
+        "ssim": 0.631357
+      },
+      "suite": "mit"
+    },
+    {
+      "do_nothing": {
+        "de2000": 20.6773695,
+        "edge_halo": null,
+        "linear_mae": 0.2603545,
+        "linear_rmse": 0.3895953,
+        "lpips": 0.2901886,
+        "outside_lpips": null,
+        "outside_mae": null,
+        "ssim": 0.622633
+      },
+      "domain": "interior",
+      "id": "everett_kitchen9",
+      "input": "c97bcdd3fc60aa1f874afa7d51ecd4265cf06eccfa70b5a2d4424e1d26ea6959:bd83a788eefca6a6a13b680880a44d755d9cdd0cb37666a59af24c81862543d9",
+      "outside_pixels": 0,
+      "render": {
+        "de2000": 21.1103763,
+        "edge_halo": null,
+        "linear_mae": 0.2470378,
+        "linear_rmse": 0.3939786,
+        "lpips": 0.2859893,
+        "outside_lpips": null,
+        "outside_mae": null,
+        "ssim": 0.6183784
+      },
+      "suite": "mit"
+    },
+    {
+      "do_nothing": {
+        "de2000": 22.4027535,
+        "edge_halo": null,
+        "linear_mae": 0.254758,
+        "linear_rmse": 0.3925378,
+        "lpips": 0.3186269,
+        "outside_lpips": null,
+        "outside_mae": null,
+        "ssim": 0.635391
+      },
+      "domain": "interior",
+      "id": "everett_living2",
+      "input": "d4c3d736fa5a0a8b7ddb874dc71e192d8cd1a6c76c45914999895278b9d8f452:092a5327d02cd9f61d05c5919bae0d51788594bb95ce089ea8bc0dfa32e2d299",
+      "outside_pixels": 0,
+      "render": {
+        "de2000": 26.2638303,
+        "edge_halo": null,
+        "linear_mae": 0.2723972,
+        "linear_rmse": 0.4253564,
+        "lpips": 0.3646154,
+        "outside_lpips": null,
+        "outside_mae": null,
+        "ssim": 0.5587201
+      },
+      "suite": "mit"
+    },
+    {
+      "do_nothing": {
+        "de2000": 13.0495485,
+        "edge_halo": null,
+        "linear_mae": 0.118207,
+        "linear_rmse": 0.2476447,
+        "lpips": 0.2547555,
+        "outside_lpips": null,
+        "outside_mae": null,
+        "ssim": 0.7299255
+      },
+      "domain": "interior",
+      "id": "everett_living4",
+      "input": "43e81e4958b26df1118247f3ca055450bb32333858f33f993a6171f1fc4d5390:45e9d5e19b0bd2a7c0f7878fb7bedcf38887a1156078864fdfd279169bb3007a",
+      "outside_pixels": 0,
+      "render": {
+        "de2000": 15.260728,
+        "edge_halo": null,
+        "linear_mae": 0.1260569,
+        "linear_rmse": 0.2640584,
+        "lpips": 0.2859476,
+        "outside_lpips": null,
+        "outside_mae": null,
+        "ssim": 0.6595269
+      },
+      "suite": "mit"
+    },
+    {
+      "do_nothing": {
+        "de2000": 11.9611606,
+        "edge_halo": null,
+        "linear_mae": 0.0931839,
+        "linear_rmse": 0.1919639,
+        "lpips": 0.168706,
+        "outside_lpips": null,
+        "outside_mae": null,
+        "ssim": 0.7739837
+      },
+      "domain": "interior",
+      "id": "everett_lobby1",
+      "input": "fc870319071d337229af5e10671eea7f73c1c37228003b214ae63a5a18176858:d903187464eac8151f89f6fe1ea4a5f987bc6fb1fcbebbdc206f239a4d780ba7",
+      "outside_pixels": 0,
+      "render": {
+        "de2000": 17.6128686,
+        "edge_halo": null,
+        "linear_mae": 0.1149037,
+        "linear_rmse": 0.2111028,
+        "lpips": 0.2251069,
+        "outside_lpips": null,
+        "outside_mae": null,
+        "ssim": 0.6349056
+      },
+      "suite": "mit"
+    },
+    {
+      "do_nothing": {
+        "de2000": 10.9718765,
+        "edge_halo": null,
+        "linear_mae": 0.1741425,
+        "linear_rmse": 0.2840983,
+        "lpips": 0.2069541,
+        "outside_lpips": null,
+        "outside_mae": null,
+        "ssim": 0.7603728
+      },
+      "domain": "interior",
+      "id": "everett_lobby11",
+      "input": "625d26e26f2d3f54b0416b513761e16226622e9c2c0b5fd49d9c89ca8b61ab5c:bf15be1fde00f9b47bf0172f7b04892ba18240f90720916ba7e6cae16feeb4cd",
+      "outside_pixels": 0,
+      "render": {
+        "de2000": 16.6175948,
+        "edge_halo": null,
+        "linear_mae": 0.2500469,
+        "linear_rmse": 0.3936094,
+        "lpips": 0.2332135,
+        "outside_lpips": null,
+        "outside_mae": null,
+        "ssim": 0.7005548
+      },
+      "suite": "mit"
+    },
+    {
+      "do_nothing": {
+        "de2000": 11.5148056,
+        "edge_halo": null,
+        "linear_mae": 0.100003,
+        "linear_rmse": 0.1767098,
+        "lpips": 0.2016873,
+        "outside_lpips": null,
+        "outside_mae": null,
+        "ssim": 0.6912805
+      },
+      "domain": "interior",
+      "id": "everett_lobby12",
+      "input": "24a9722c876e7655b48e68e252897014005751f8181f063e7dede5cd2526bc6f:89750d361a3e5fd89a4ae3dded77b4297fad416e4e0f0fe8f69d9b7a32077be3",
+      "outside_pixels": 0,
+      "render": {
+        "de2000": 13.7941675,
+        "edge_halo": null,
+        "linear_mae": 0.0986163,
+        "linear_rmse": 0.1768093,
+        "lpips": 0.2273405,
+        "outside_lpips": null,
+        "outside_mae": null,
+        "ssim": 0.6167858
+      },
+      "suite": "mit"
+    },
+    {
+      "do_nothing": {
+        "de2000": 11.4208428,
+        "edge_halo": null,
+        "linear_mae": 0.1339906,
+        "linear_rmse": 0.2403183,
+        "lpips": 0.1942045,
+        "outside_lpips": null,
+        "outside_mae": null,
+        "ssim": 0.7188107
+      },
+      "domain": "interior",
+      "id": "everett_lobby13",
+      "input": "70f126919728cbd33b5c0f1737d67156f58c26bec64d1b4a438096d683bbec00:87c1e053f4d44ad1b1bac26863d1c84450fcb7b22ca8f5101a883c0279b46faa",
+      "outside_pixels": 0,
+      "render": {
+        "de2000": 13.0180664,
+        "edge_halo": null,
+        "linear_mae": 0.135333,
+        "linear_rmse": 0.261712,
+        "lpips": 0.2094105,
+        "outside_lpips": null,
+        "outside_mae": null,
+        "ssim": 0.6540235
+      },
+      "suite": "mit"
+    },
+    {
+      "do_nothing": {
+        "de2000": 14.8227742,
+        "edge_halo": 0.0523549,
+        "linear_mae": 0.1692959,
+        "linear_rmse": 0.2910711,
+        "lpips": 0.2197402,
+        "outside_lpips": 0.0,
+        "outside_mae": 0.0,
+        "ssim": 0.7570367
+      },
+      "domain": "interior",
+      "id": "everett_lobby14",
+      "input": "48aff1b67068abfcc5ea5d45ebe5075ac80c520085e7ba3a018cd49a431b516e:104c90fe1dc7a018743f330cd376cc269dc06312dedfc7985fd2d0ee0ae8a639",
+      "outside_pixels": 6,
+      "render": {
+        "de2000": 15.2805844,
+        "edge_halo": 0.0612114,
+        "linear_mae": 0.1615034,
+        "linear_rmse": 0.2960477,
+        "lpips": 0.2236563,
+        "outside_lpips": 0.0,
+        "outside_mae": 0.0,
+        "ssim": 0.7337627
+      },
+      "suite": "mit"
+    },
+    {
+      "do_nothing": {
+        "de2000": 13.8402407,
+        "edge_halo": null,
+        "linear_mae": 0.1206711,
+        "linear_rmse": 0.2050972,
+        "lpips": 0.2726139,
+        "outside_lpips": null,
+        "outside_mae": null,
+        "ssim": 0.692319
+      },
+      "domain": "interior",
+      "id": "everett_lobby15",
+      "input": "38bad2ef05475bd15c235a4517f869e4d80a0491c20dd1fee38f0ac6dc731e75:a6d04398487d54184f74a957df7a8d440a941c42e8a13077d4b726e353c0e03c",
+      "outside_pixels": 0,
+      "render": {
+        "de2000": 15.8568414,
+        "edge_halo": null,
+        "linear_mae": 0.1688549,
+        "linear_rmse": 0.2936705,
+        "lpips": 0.2789406,
+        "outside_lpips": null,
+        "outside_mae": null,
+        "ssim": 0.6913276
+      },
+      "suite": "mit"
+    },
+    {
+      "do_nothing": {
+        "de2000": 14.0707546,
+        "edge_halo": null,
+        "linear_mae": 0.1938499,
+        "linear_rmse": 0.3125534,
+        "lpips": 0.2549004,
+        "outside_lpips": null,
+        "outside_mae": null,
+        "ssim": 0.7173402
+      },
+      "domain": "interior",
+      "id": "everett_lobby16",
+      "input": "261375cfefff45c13a80164d67d93ab4d97d09be570153308ff96f5cfb17d1bd:cfe7a3c3703635f239fc6ad640933216bb2e568cd87ceaeb82bb4dc697696768",
+      "outside_pixels": 0,
+      "render": {
+        "de2000": 15.2576901,
+        "edge_halo": null,
+        "linear_mae": 0.2133343,
+        "linear_rmse": 0.3585516,
+        "lpips": 0.2439799,
+        "outside_lpips": null,
+        "outside_mae": null,
+        "ssim": 0.7364371
+      },
+      "suite": "mit"
+    },
+    {
+      "do_nothing": {
+        "de2000": 14.9870051,
+        "edge_halo": null,
+        "linear_mae": 0.1733421,
+        "linear_rmse": 0.2946305,
+        "lpips": 0.2374301,
+        "outside_lpips": null,
+        "outside_mae": null,
+        "ssim": 0.7127858
+      },
+      "domain": "interior",
+      "id": "everett_lobby17",
+      "input": "faf082d97a0d81b5511defaba6cedbfdd8ab359335153e7cea5a0732304b8a65:b25cd9e3721372676fe332f3701781992c31eedf58a931e77afb1796c4a24a36",
+      "outside_pixels": 0,
+      "render": {
+        "de2000": 19.894636,
+        "edge_halo": null,
+        "linear_mae": 0.1962435,
+        "linear_rmse": 0.3472779,
+        "lpips": 0.2713641,
+        "outside_lpips": null,
+        "outside_mae": null,
+        "ssim": 0.61749
+      },
+      "suite": "mit"
+    },
+    {
+      "do_nothing": {
+        "de2000": 15.5656681,
+        "edge_halo": null,
+        "linear_mae": 0.2888668,
+        "linear_rmse": 0.3938478,
+        "lpips": 0.40746,
+        "outside_lpips": null,
+        "outside_mae": null,
+        "ssim": 0.7403011
+      },
+      "domain": "interior",
+      "id": "everett_lobby18",
+      "input": "792820abdd21191944487c1beb37de906bbcf2aab57e81c1a89cabc07a23cf5d:dd6e548811bbe1939ea61df6b9b98a33a3b4008554284605f5e036e6030fe7e2",
+      "outside_pixels": 0,
+      "render": {
+        "de2000": 19.8522028,
+        "edge_halo": null,
+        "linear_mae": 0.3273827,
+        "linear_rmse": 0.4669567,
+        "lpips": 0.4333741,
+        "outside_lpips": null,
+        "outside_mae": null,
+        "ssim": 0.7224217
+      },
+      "suite": "mit"
+    },
+    {
+      "do_nothing": {
+        "de2000": 15.6833218,
+        "edge_halo": null,
+        "linear_mae": 0.2869546,
+        "linear_rmse": 0.3961151,
+        "lpips": 0.4010845,
+        "outside_lpips": null,
+        "outside_mae": null,
+        "ssim": 0.7150192
+      },
+      "domain": "interior",
+      "id": "everett_lobby19",
+      "input": "88dd95f32defbb780b0a21302381e67514aaae19cb3db1a0eace782296513bb8:6f7de5b0920a744eb165b1230a2244843185ca8ab0fc1d7b422011ccfc410f1c",
+      "outside_pixels": 0,
+      "render": {
+        "de2000": 18.3299327,
+        "edge_halo": null,
+        "linear_mae": 0.3152502,
+        "linear_rmse": 0.4408196,
+        "lpips": 0.411102,
+        "outside_lpips": null,
+        "outside_mae": null,
+        "ssim": 0.7076306
+      },
+      "suite": "mit"
+    },
+    {
+      "do_nothing": {
+        "de2000": 13.5899978,
+        "edge_halo": null,
+        "linear_mae": 0.1590543,
+        "linear_rmse": 0.3095089,
+        "lpips": 0.2314346,
+        "outside_lpips": null,
+        "outside_mae": null,
+        "ssim": 0.7817437
+      },
+      "domain": "interior",
+      "id": "everett_lobby2",
+      "input": "3ca090d6cb3b0e6f16cc56cc3075512257f109c0050ffcd451f7dbc2fb3df4cd:a329ba589807ca8633ed4c9aa486d23042ed95c2fe83b32758a28294c837331f",
+      "outside_pixels": 0,
+      "render": {
+        "de2000": 21.4399629,
+        "edge_halo": null,
+        "linear_mae": 0.20063,
+        "linear_rmse": 0.3599267,
+        "lpips": 0.2775459,
+        "outside_lpips": null,
+        "outside_mae": null,
+        "ssim": 0.6184248
+      },
+      "suite": "mit"
+    },
+    {
+      "do_nothing": {
+        "de2000": 13.9334733,
+        "edge_halo": null,
+        "linear_mae": 0.2331765,
+        "linear_rmse": 0.3600496,
+        "lpips": 0.2446603,
+        "outside_lpips": null,
+        "outside_mae": null,
+        "ssim": 0.7072038
+      },
+      "domain": "interior",
+      "id": "everett_lobby20",
+      "input": "b9eff0cfcb32dfb02e68357c1edec7de1586ccc450e22f017c24b7b172ac93b3:cfaa7f5985590dc662b8c483238bfc79d95e1cfc3353e816b2c05410d090a6d4",
+      "outside_pixels": 0,
+      "render": {
+        "de2000": 16.9642567,
+        "edge_halo": null,
+        "linear_mae": 0.2604942,
+        "linear_rmse": 0.4008644,
+        "lpips": 0.2594732,
+        "outside_lpips": null,
+        "outside_mae": null,
+        "ssim": 0.6847368
+      },
+      "suite": "mit"
+    },
+    {
+      "do_nothing": {
+        "de2000": 13.2250813,
+        "edge_halo": null,
+        "linear_mae": 0.162811,
+        "linear_rmse": 0.3071596,
+        "lpips": 0.2030208,
+        "outside_lpips": null,
+        "outside_mae": null,
+        "ssim": 0.7959095
+      },
+      "domain": "interior",
+      "id": "everett_lobby3",
+      "input": "08448326d9ebf71aa0e0a35f391eeb2e6cd694bac3b2a4dfcb54534c0c5a88cf:d2515bfcf0a1be3a420a6af99c8a8a560b35168ffa480aeee7c091df56b05223",
+      "outside_pixels": 0,
+      "render": {
+        "de2000": 21.1422185,
+        "edge_halo": null,
+        "linear_mae": 0.2076575,
+        "linear_rmse": 0.3689427,
+        "lpips": 0.2485859,
+        "outside_lpips": null,
+        "outside_mae": null,
+        "ssim": 0.6512507
+      },
+      "suite": "mit"
+    },
+    {
+      "do_nothing": {
+        "de2000": 24.7043149,
+        "edge_halo": null,
+        "linear_mae": 0.3123361,
+        "linear_rmse": 0.461282,
+        "lpips": 0.2848163,
+        "outside_lpips": null,
+        "outside_mae": null,
+        "ssim": 0.6180182
+      },
+      "domain": "interior",
+      "id": "everett_lobby4",
+      "input": "a3a74fd36b88b5194644763ededa071493dfbfcead802e55f86ef9294954af70:361305db325ed5061ebc22e421e72d0e50e8fc73e62d0f9c21de0b264f8a63e4",
+      "outside_pixels": 0,
+      "render": {
+        "de2000": 31.2766575,
+        "edge_halo": null,
+        "linear_mae": 0.3513561,
+        "linear_rmse": 0.5122913,
+        "lpips": 0.3345812,
+        "outside_lpips": null,
+        "outside_mae": null,
+        "ssim": 0.5021591
+      },
+      "suite": "mit"
+    },
+    {
+      "do_nothing": {
+        "de2000": 24.804513,
+        "edge_halo": null,
+        "linear_mae": 0.2569465,
+        "linear_rmse": 0.3664799,
+        "lpips": 0.3110704,
+        "outside_lpips": null,
+        "outside_mae": null,
+        "ssim": 0.6216977
+      },
+      "domain": "interior",
+      "id": "everett_lobby6",
+      "input": "8b37084017eb781b2f7288fcf2d3d8809871a5a74af47659dbf8cfdf2d8b76e3:8117a417421cdcf22f517fa8f33fd639818883eaf4b1d96a707376aafcea2fc0",
+      "outside_pixels": 0,
+      "render": {
+        "de2000": 29.2468978,
+        "edge_halo": null,
+        "linear_mae": 0.2715496,
+        "linear_rmse": 0.3831978,
+        "lpips": 0.3394178,
+        "outside_lpips": null,
+        "outside_mae": null,
+        "ssim": 0.5519178
+      },
+      "suite": "mit"
+    },
+    {
+      "do_nothing": {
+        "de2000": 6.2108778,
+        "edge_halo": 0.000138,
+        "linear_mae": 0.1045826,
+        "linear_rmse": 0.2221352,
+        "lpips": 0.1453059,
+        "outside_lpips": 0.0,
+        "outside_mae": 0.0,
+        "ssim": 0.9225466
+      },
+      "domain": "objects",
+      "id": "objects_fixture_full",
+      "input": "34dc627902a74fd819efc672e3edc140307303022b9709913f3bdb6be441144e",
+      "outside_pixels": 15744,
+      "render": {
+        "de2000": 1.6313944,
+        "edge_halo": 0.0001219,
+        "linear_mae": 0.0313468,
+        "linear_rmse": 0.0778382,
+        "lpips": 0.0635852,
+        "outside_lpips": 0.0,
+        "outside_mae": 0.0,
+        "ssim": 0.9695212
+      },
+      "suite": "blender"
+    },
+    {
+      "do_nothing": {
+        "de2000": 0.924621,
+        "edge_halo": 0.2252626,
+        "linear_mae": 0.0133756,
+        "linear_rmse": 0.0726779,
+        "lpips": 0.0270783,
+        "outside_lpips": 0.0,
+        "outside_mae": 0.0,
+        "ssim": 0.9802778
+      },
+      "domain": "objects",
+      "id": "objects_fixture_objects_only",
+      "input": "34dc627902a74fd819efc672e3edc140307303022b9709913f3bdb6be441144e",
+      "outside_pixels": 134620,
+      "render": {
+        "de2000": 0.3711339,
+        "edge_halo": 0.1536237,
+        "linear_mae": 0.0060434,
+        "linear_rmse": 0.0327072,
+        "lpips": 0.0122214,
+        "outside_lpips": 0.0,
+        "outside_mae": 0.0,
+        "ssim": 0.990532
+      },
+      "suite": "blender"
+    },
+    {
+      "do_nothing": {
+        "de2000": 5.3478247,
+        "edge_halo": 0.0001382,
+        "linear_mae": 0.1225522,
+        "linear_rmse": 0.2655677,
+        "lpips": 0.2305175,
+        "outside_lpips": 0.0,
+        "outside_mae": 0.0,
+        "ssim": 0.9096333
+      },
+      "domain": "architecture",
+      "id": "architecture_fixture_full",
+      "input": "370ee7c3498ac76fdbabc9a83a664d397fb044a2b130d6b9fb9128df695d5a93",
+      "outside_pixels": 15744,
+      "render": {
+        "de2000": 1.1460691,
+        "edge_halo": 0.0001237,
+        "linear_mae": 0.034682,
+        "linear_rmse": 0.0797521,
+        "lpips": 0.1167594,
+        "outside_lpips": 0.0,
+        "outside_mae": 0.0,
+        "ssim": 0.9766628
+      },
+      "suite": "blender"
+    },
+    {
+      "do_nothing": {
+        "de2000": 2.8545518,
+        "edge_halo": 0.2833437,
+        "linear_mae": 0.0726894,
+        "linear_rmse": 0.2101581,
+        "lpips": 0.166995,
+        "outside_lpips": 0.0,
+        "outside_mae": 0.0,
+        "ssim": 0.9387863
+      },
+      "domain": "architecture",
+      "id": "architecture_fixture_objects_only",
+      "input": "370ee7c3498ac76fdbabc9a83a664d397fb044a2b130d6b9fb9128df695d5a93",
+      "outside_pixels": 85302,
+      "render": {
+        "de2000": 0.5844866,
+        "edge_halo": 0.1682352,
+        "linear_mae": 0.0207889,
+        "linear_rmse": 0.0692633,
+        "lpips": 0.0688614,
+        "outside_lpips": 0.0,
+        "outside_mae": 0.0,
+        "ssim": 0.9846382
+      },
+      "suite": "blender"
+    },
+    {
+      "do_nothing": {
+        "de2000": null,
+        "edge_halo": null,
+        "linear_mae": null,
+        "linear_rmse": null,
+        "lpips": null,
+        "outside_lpips": null,
+        "outside_mae": null,
+        "ssim": null
+      },
+      "domain": "chrome",
+      "id": "chrome_sculpture_mps",
+      "input": "39f01f51e7af96dd909600fc51838acc0bbccdf512768179fdcacb8e30ec0d70",
+      "outside_pixels": 0,
+      "render": {
+        "de2000": null,
+        "edge_halo": null,
+        "linear_mae": null,
+        "linear_rmse": null,
+        "lpips": null,
+        "outside_lpips": null,
+        "outside_mae": null,
+        "ssim": null
+      },
+      "suite": "local_unpaired"
+    },
+    {
+      "do_nothing": {
+        "de2000": null,
+        "edge_halo": null,
+        "linear_mae": null,
+        "linear_rmse": null,
+        "lpips": null,
+        "outside_lpips": null,
+        "outside_mae": null,
+        "ssim": null
+      },
+      "domain": "chrome",
+      "id": "chrome_star_mps",
+      "input": "df06da7c9cc8ab087027d1b719ca43b991539d3f0fa79c2b1e2f664448d828bf",
+      "outside_pixels": 0,
+      "render": {
+        "de2000": null,
+        "edge_halo": null,
+        "linear_mae": null,
+        "linear_rmse": null,
+        "lpips": null,
+        "outside_lpips": null,
+        "outside_mae": null,
+        "ssim": null
+      },
+      "suite": "local_unpaired"
+    },
+    {
+      "do_nothing": {
+        "de2000": null,
+        "edge_halo": null,
+        "linear_mae": null,
+        "linear_rmse": null,
+        "lpips": null,
+        "outside_lpips": null,
+        "outside_mae": null,
+        "ssim": null
+      },
+      "domain": "macro_product",
+      "id": "watch_point_mps",
+      "input": "a4b5c43636b4fc0cc3f9b00f96c415ca1bf5765db9fe2f1671c303226114e6e3",
+      "outside_pixels": 0,
+      "render": {
+        "de2000": null,
+        "edge_halo": null,
+        "linear_mae": null,
+        "linear_rmse": null,
+        "lpips": null,
+        "outside_lpips": null,
+        "outside_mae": null,
+        "ssim": null
+      },
+      "suite": "local_unpaired"
+    },
+    {
+      "do_nothing": {
+        "de2000": null,
+        "edge_halo": null,
+        "linear_mae": null,
+        "linear_rmse": null,
+        "lpips": null,
+        "outside_lpips": null,
+        "outside_mae": null,
+        "ssim": null
+      },
+      "domain": "landscape",
+      "id": "mountain_hiker_warm_v2",
+      "input": "c8ecef1166d41e065bbbe50ef0c8c7e92b9943b8e967d8dbca686fd32bb4e183",
+      "outside_pixels": 0,
+      "render": {
+        "de2000": null,
+        "edge_halo": null,
+        "linear_mae": null,
+        "linear_rmse": null,
+        "lpips": null,
+        "outside_lpips": null,
+        "outside_mae": null,
+        "ssim": null
+      },
+      "suite": "local_unpaired"
+    },
+    {
+      "do_nothing": {
+        "de2000": null,
+        "edge_halo": null,
+        "linear_mae": null,
+        "linear_rmse": null,
+        "lpips": null,
+        "outside_lpips": null,
+        "outside_mae": null,
+        "ssim": null
+      },
+      "domain": "architecture",
+      "id": "depth_test_scene_mps_v2",
+      "input": "3c5a98645f6ef78b43cb6e9e67e68986496045ad21cb2d70d733c467634f1f4d",
+      "outside_pixels": 0,
+      "render": {
+        "de2000": null,
+        "edge_halo": null,
+        "linear_mae": null,
+        "linear_rmse": null,
+        "lpips": null,
+        "outside_lpips": null,
+        "outside_mae": null,
+        "ssim": null
+      },
+      "suite": "local_unpaired"
+    }
+  ],
+  "engine_sha256": "82c028555d4c682144e0763b7da242a82dc72e00685f8bb908079f738391af31",
+  "groups": {
+    "blender/architecture": {
+      "count": 2,
+      "do_nothing": {
+        "de2000": 4.1011882,
+        "edge_halo": 0.1417409,
+        "linear_mae": 0.0976208,
+        "linear_rmse": 0.2378629,
+        "lpips": 0.1987562,
+        "outside_lpips": 0.0,
+        "outside_mae": 0.0,
+        "ssim": 0.9242098
+      },
+      "render": {
+        "de2000": 0.8652779,
+        "edge_halo": 0.0841795,
+        "linear_mae": 0.0277354,
+        "linear_rmse": 0.0745077,
+        "lpips": 0.0928104,
+        "outside_lpips": 0.0,
+        "outside_mae": 0.0,
+        "ssim": 0.9806505
+      }
+    },
+    "blender/objects": {
+      "count": 2,
+      "do_nothing": {
+        "de2000": 3.5677494,
+        "edge_halo": 0.1127003,
+        "linear_mae": 0.0589791,
+        "linear_rmse": 0.1474065,
+        "lpips": 0.0861921,
+        "outside_lpips": 0.0,
+        "outside_mae": 0.0,
+        "ssim": 0.9514122
+      },
+      "render": {
+        "de2000": 1.0012641,
+        "edge_halo": 0.0768728,
+        "linear_mae": 0.0186951,
+        "linear_rmse": 0.0552727,
+        "lpips": 0.0379033,
+        "outside_lpips": 0.0,
+        "outside_mae": 0.0,
+        "ssim": 0.9800266
+      }
+    },
+    "local_unpaired/architecture": {
+      "count": 1,
+      "do_nothing": {
+        "de2000": null,
+        "edge_halo": null,
+        "linear_mae": null,
+        "linear_rmse": null,
+        "lpips": null,
+        "outside_lpips": null,
+        "outside_mae": null,
+        "ssim": null
+      },
+      "render": {
+        "de2000": null,
+        "edge_halo": null,
+        "linear_mae": null,
+        "linear_rmse": null,
+        "lpips": null,
+        "outside_lpips": null,
+        "outside_mae": null,
+        "ssim": null
+      }
+    },
+    "local_unpaired/chrome": {
+      "count": 2,
+      "do_nothing": {
+        "de2000": null,
+        "edge_halo": null,
+        "linear_mae": null,
+        "linear_rmse": null,
+        "lpips": null,
+        "outside_lpips": null,
+        "outside_mae": null,
+        "ssim": null
+      },
+      "render": {
+        "de2000": null,
+        "edge_halo": null,
+        "linear_mae": null,
+        "linear_rmse": null,
+        "lpips": null,
+        "outside_lpips": null,
+        "outside_mae": null,
+        "ssim": null
+      }
+    },
+    "local_unpaired/landscape": {
+      "count": 1,
+      "do_nothing": {
+        "de2000": null,
+        "edge_halo": null,
+        "linear_mae": null,
+        "linear_rmse": null,
+        "lpips": null,
+        "outside_lpips": null,
+        "outside_mae": null,
+        "ssim": null
+      },
+      "render": {
+        "de2000": null,
+        "edge_halo": null,
+        "linear_mae": null,
+        "linear_rmse": null,
+        "lpips": null,
+        "outside_lpips": null,
+        "outside_mae": null,
+        "ssim": null
+      }
+    },
+    "local_unpaired/macro_product": {
+      "count": 1,
+      "do_nothing": {
+        "de2000": null,
+        "edge_halo": null,
+        "linear_mae": null,
+        "linear_rmse": null,
+        "lpips": null,
+        "outside_lpips": null,
+        "outside_mae": null,
+        "ssim": null
+      },
+      "render": {
+        "de2000": null,
+        "edge_halo": null,
+        "linear_mae": null,
+        "linear_rmse": null,
+        "lpips": null,
+        "outside_lpips": null,
+        "outside_mae": null,
+        "ssim": null
+      }
+    },
+    "mit/interior": {
+      "count": 30,
+      "do_nothing": {
+        "de2000": 17.0960768,
+        "edge_halo": 0.0523549,
+        "linear_mae": 0.2088806,
+        "linear_rmse": 0.3253055,
+        "lpips": 0.2644351,
+        "outside_lpips": 0.0,
+        "outside_mae": 0.0,
+        "ssim": 0.6835155
+      },
+      "render": {
+        "de2000": 19.2993916,
+        "edge_halo": 0.0612114,
+        "linear_mae": 0.2156288,
+        "linear_rmse": 0.3494095,
+        "lpips": 0.2803618,
+        "outside_lpips": 0.0,
+        "outside_mae": 0.0,
+        "ssim": 0.6451821
+      }
+    }
+  },
+  "schema_version": 1
+}

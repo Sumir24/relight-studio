@@ -99,3 +99,68 @@ def compose_scene_masks(
 
     lightable = base * (1.0 - protected)
     return np.clip(lightable, 0.0, 1.0), np.clip(protected, 0.0, 1.0)
+
+
+def far_field_weight(scene) -> np.ndarray:
+    """Weight for valid, saturated relative-depth estimates with weak confidence."""
+    depth = np.asarray(scene.depth, dtype=np.float32)
+    valid = np.isfinite(depth) & (depth > 0)
+    out = np.zeros_like(depth)
+    if scene.depth_kind != "relative" or not np.any(valid):
+        return out
+    near, far = np.quantile(depth[valid], [0.02, 1.0])
+    if far <= 1.25 * near:
+        return out
+    ramp = max(0.05 * (far - near), 1e-6)
+    saturation = np.clip((depth - far + ramp) / ramp, 0.0, 1.0)
+    uncertainty = 1.0 - np.clip(scene.depth_confidence, 0.0, 1.0)
+    return np.where(valid, saturation * uncertainty, 0.0).astype(np.float32)
+
+
+# Compatibility name for external callers of the old policy.
+detect_sky_horizon_mask = far_field_weight
+
+
+def classify_scene_layers(scene) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+    """Separate near and far visible surfaces using registered depth alone."""
+    from scipy.ndimage import gaussian_filter
+
+    depth = np.asarray(scene.depth, dtype=np.float32)
+    valid = np.isfinite(depth) & (depth > 0)
+    far = far_field_weight(scene)
+    finite = valid.astype(np.float32) * (1.0 - far)
+    near_weight = np.zeros_like(depth)
+    if np.any(valid):
+        q05, q65 = np.quantile(depth[valid], [0.05, 0.65])
+        if q65 > q05 * 1.05:
+            near_weight = np.clip((q65 - depth) / (q65 - q05), 0.0, 1.0)
+            near_weight = gaussian_filter(np.where(valid, near_weight, 0), 2.0, mode="reflect")
+    return near_weight * finite, (1.0 - near_weight) * finite, far
+
+
+def classify_scene_scale(scene) -> dict[str, object]:
+    """Summarize geometric scale using quantiles and far-field confidence."""
+    subj, env_surf, far = classify_scene_layers(scene)
+    sky_frac = float(np.mean(far > 0.5))
+    subj_frac = float(np.mean(subj > 0.35))
+    env_frac = float(np.mean(env_surf > 0.35))
+    depth = np.asarray(scene.depth, dtype=np.float32)
+    valid = np.isfinite(depth) & (depth > 0)
+    if np.any(valid):
+        z_p05, z_p95 = np.quantile(depth[valid], [0.05, 0.95])
+        span = float(z_p95 / max(float(z_p05), 1e-3))
+    else:
+        span = 1.0
+    wide = sky_frac >= 0.12 and span >= 2.2
+    return {
+        "scene_scale": "landscape" if wide else "studio",
+        "is_landscape": wide,
+        "sky_frac": sky_frac,
+        "subj_frac": subj_frac,
+        "env_frac": env_frac,
+        "depth_span_ratio": span,
+        "subject_mask": subj,
+        "env_surface_mask": env_surf,
+        "sky_mask": far,
+        "macro_anchor_mask": subj + env_surf,
+    }

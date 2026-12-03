@@ -1,0 +1,346 @@
+{
+  "dataset": {
+    "name": "MIT/Adobe Multi-Illumination test set",
+    "url": "https://data.csail.mit.edu/multilum/multi_illumination_test_mip2_jpg.zip",
+    "license": "CC BY",
+    "credit": "Lukas Murmann, Michael Gharbi, Miika Aittala and Fredo Durand"
+  },
+  "cases": [
+    {
+      "id": "chrome_sculpture_mps",
+      "domain": "chrome",
+      "scene_npz": "outputs/chrome_sculpture_mps/scene_buffers.npz",
+      "rgb_float32_sha256": "c26f09c9661a17c54ce1e931323fd411a14fbfeb184478565b840398796a5960"
+    },
+    {
+      "id": "chrome_star_mps",
+      "domain": "chrome",
+      "scene_npz": "outputs/chrome_star_mps/scene_buffers.npz",
+      "rgb_float32_sha256": "d6d00c58e33088733fe3510e63b6fc8d12395498a7ca18d6bd0e8cb167c3bc44"
+    },
+    {
+      "id": "watch_point_mps",
+      "domain": "macro_product",
+      "scene_npz": "outputs/watch_point_mps/scene_buffers.npz",
+      "rgb_float32_sha256": "3b6307879edfb95ddf6716f38e8961cc1062c44a4820dc4754b00b17dd95956a"
+    },
+    {
+      "id": "manga_user_analysis",
+      "domain": "artwork",
+      "scene_npz": "outputs/manga_user_analysis/scene_buffers.npz",
+      "rgb_float32_sha256": "07001c6c83b4b002c6ce6043e3401c3240489f2f7d795328f7dcc2af810592b8"
+    },
+    {
+      "id": "mountain_hiker_warm_v2",
+      "domain": "landscape",
+      "scene_npz": "outputs/mountain_hiker_warm_v2/scene_buffers.npz",
+      "rgb_float32_sha256": "9d27208359ee251f1038fb3393aa2534b0f873ca54a137c079119b01536cb2fa"
+    },
+    {
+      "id": "depth_test_scene_mps_v2",
+      "domain": "architecture",
+      "scene_npz": "outputs/depth_test_scene_mps_v2/scene_buffers.npz",
+      "rgb_float32_sha256": "124c6770f20b361125879756dc059957504923a357dd140302b470f409072343"
+    },
+    {
+      "id": "human_bare_shoulder_mps",
+      "domain": "portrait",
+      "scene_npz": "outputs/human_bare_shoulder_mps/scene_buffers.npz",
+      "rgb_float32_sha256": "996441682172fc468d2e4334ac7f8ce0af3586ec79dbbc37340d4bb3895341b8"
+    },
+    {
+      "id": "human_moody_side_mps",
+      "domain": "low_light_portrait",
+      "scene_npz": "outputs/human_moody_side_mps/scene_buffers.npz",
+      "rgb_float32_sha256": "b433a8d7beaed080ee56e138f459d203cc7ba78cbf344028a9236a78eb9b27c2"
+    },
+    {
+      "id": "human_olive_profile_warm_mps",
+      "domain": "portrait",
+      "scene_npz": "outputs/human_olive_profile_warm_mps/scene_buffers.npz",
+      "rgb_float32_sha256": "3f368614aecb8c0e29dcd0062ceca2eb133e8003dfaadb3611ab9a8e8f037aee"
+    },
+    {
+      "id": "human_pale_closeup_mps",
+      "domain": "portrait",
+      "scene_npz": "outputs/human_pale_closeup_mps/scene_buffers.npz",
+      "rgb_float32_sha256": "f790f410be3bcd72e40aac377291c3afc72af9da96708a276490d6081e818180"
+    },
+    {
+      "id": "human_studio_bangs_mps",
+      "domain": "portrait",
+      "scene_npz": "outputs/human_studio_bangs_mps/scene_buffers.npz",
+      "rgb_float32_sha256": "589f7e23b2e83925a21b418292afbb2af94ce4e92da8146368b1166e40d5a17b"
+    },
+    {
+      "id": "human_sweater_hands_mps",
+      "domain": "portrait",
+      "scene_npz": "outputs/human_sweater_hands_mps/scene_buffers.npz",
+      "rgb_float32_sha256": "c3c93914733e0e5a411564a9cb6d924c7a5e57baf3dc08570a65c318d5267209"
+    },
+    {
+      "id": "human_white_bg_jacket_mps",
+      "domain": "portrait",
+      "scene_npz": "outputs/human_white_bg_jacket_mps/scene_buffers.npz",
+      "rgb_float32_sha256": "08d798ac5f6c44fb8cab50c4df9b037f53769dc4e707533ffe9f415c1424521d"
+    },
+    {
+      "id": "pinstripe_two_lights_mps",
+      "domain": "portrait",
+      "scene_npz": "outputs/pinstripe_two_lights_mps/scene_buffers.npz",
+      "rgb_float32_sha256": "1f43c894e619f9c528a3cad3325459d630af5f96687d4304da9357f528d173c9"
+    },
+    {
+      "id": "portrait_scene",
+      "domain": "portrait",
+      "scene_npz": "outputs/portrait_scene/scene_buffers.npz",
+      "rgb_float32_sha256": "57c83295c56eee3eea0b9043b391f9820c7e5f4196eb3dee882b70ecefe847ea"
+    },
+    {
+      "id": "portrait_red_point_mps",
+      "domain": "portrait",
+      "scene_npz": "outputs/portrait_red_point_mps/scene_buffers.npz",
+      "rgb_float32_sha256": "0d716b131808311b95309dbaa942f7d79f760d82a46b65febbc9d0ff6b664bc2"
+    },
+    {
+      "id": "everett_dining1",
+      "domain": "interior",
+      "jpeg_member": "everett_dining1/dir_14_mip2.jpg",
+      "source_sha256": "e05fcb691f84920b02fc3ce96a129aa084952cb0451397134b6c849cc47eb94e",
+      "reference_member": "everett_dining1/dir_24_mip2.jpg",
+      "reference_sha256": "74acd2a862eed5913be09a849bfc50fed0404b0b6d600d442e61ed410ed64f2e"
+    },
+    {
+      "id": "everett_dining2",
+      "domain": "interior",
+      "jpeg_member": "everett_dining2/dir_14_mip2.jpg",
+      "source_sha256": "a1e09297f2e731b35e31ab691c0e8fddc91f67f54a276e78f8e7d16394a2af94",
+      "reference_member": "everett_dining2/dir_24_mip2.jpg",
+      "reference_sha256": "0841f39fc09fd2f11a8c5dbc9266e8d989e442e40516826d7daf354d4c4fb34d"
+    },
+    {
+      "id": "everett_kitchen12",
+      "domain": "interior",
+      "jpeg_member": "everett_kitchen12/dir_14_mip2.jpg",
+      "source_sha256": "b36502b7d1984707f6ddf8aa26d5a80480c4ea499cc0b97252edbdefb96782d4",
+      "reference_member": "everett_kitchen12/dir_24_mip2.jpg",
+      "reference_sha256": "88d0eb9bde8f625866e6eb65e119a48d157d7a668b198a94a71000539cd66a17"
+    },
+    {
+      "id": "everett_kitchen14",
+      "domain": "interior",
+      "jpeg_member": "everett_kitchen14/dir_14_mip2.jpg",
+      "source_sha256": "f59a016bd1798f8996b8164f4dedb65b41571640f55584a92d212fe8376e33e8",
+      "reference_member": "everett_kitchen14/dir_24_mip2.jpg",
+      "reference_sha256": "eeb1da8bc9ba2f71736d28678e15255d336a7908a6fc237fab3386426082b14d"
+    },
+    {
+      "id": "everett_kitchen17",
+      "domain": "interior",
+      "jpeg_member": "everett_kitchen17/dir_14_mip2.jpg",
+      "source_sha256": "7c3bbd5bb728d5203b4023f89e5c81e0461699e4f8d6b881b63d0fb857fcd249",
+      "reference_member": "everett_kitchen17/dir_24_mip2.jpg",
+      "reference_sha256": "0ef2251524acc4d93db01f5658edf7ec07694089973f12cb9a16f0b7ba1ee026"
+    },
+    {
+      "id": "everett_kitchen18",
+      "domain": "interior",
+      "jpeg_member": "everett_kitchen18/dir_14_mip2.jpg",
+      "source_sha256": "d2f5f2e9714f9448b1cac3af7cfe26aface4f6619bb68b19074ef64a5f769e57",
+      "reference_member": "everett_kitchen18/dir_24_mip2.jpg",
+      "reference_sha256": "251ac61222a20b3375a3a4839649dc2ae5f4c325d23144b42a4b4f65f81de643"
+    },
+    {
+      "id": "everett_kitchen2",
+      "domain": "interior",
+      "jpeg_member": "everett_kitchen2/dir_14_mip2.jpg",
+      "source_sha256": "2ca4375d3d670fa257369e86483962df850b917223fe7c0725e256b740a04369",
+      "reference_member": "everett_kitchen2/dir_24_mip2.jpg",
+      "reference_sha256": "bc1e7ad82d4a2788cb384b7d881677fbf6d8db29d922bd9559d7f8ba756339fb"
+    },
+    {
+      "id": "everett_kitchen4",
+      "domain": "interior",
+      "jpeg_member": "everett_kitchen4/dir_14_mip2.jpg",
+      "source_sha256": "639d53c6df1188658e0611415f05f9be47c8ea8b79cac868fb86626c4d3e9c3d",
+      "reference_member": "everett_kitchen4/dir_24_mip2.jpg",
+      "reference_sha256": "818d70f83f0293754e4facd38059ea22d7dc648b34367237f955eeb3fe4e66b7"
+    },
+    {
+      "id": "everett_kitchen5",
+      "domain": "interior",
+      "jpeg_member": "everett_kitchen5/dir_14_mip2.jpg",
+      "source_sha256": "940502107f2629aa288e8f10b4d9840dd22cc36f24c327a5d25cb9b04e2c994c",
+      "reference_member": "everett_kitchen5/dir_24_mip2.jpg",
+      "reference_sha256": "06a0c7776df162e8b7dae9eb384e59acff636cfa93ec138d0200f305f1e94b2b"
+    },
+    {
+      "id": "everett_kitchen6",
+      "domain": "interior",
+      "jpeg_member": "everett_kitchen6/dir_14_mip2.jpg",
+      "source_sha256": "84f89f6eb73a81f7b6d9f503a5e838de985ad8ffd261bc8937b8e4f5a694e89c",
+      "reference_member": "everett_kitchen6/dir_24_mip2.jpg",
+      "reference_sha256": "30b8718831555f39960cc9e7e45868ba54891a2befa788de1c5903c374e2ea1c"
+    },
+    {
+      "id": "everett_kitchen7",
+      "domain": "interior",
+      "jpeg_member": "everett_kitchen7/dir_14_mip2.jpg",
+      "source_sha256": "aaf6ecea227238b341bc79ba27f41aec05b0536b261e46ad7fb0c40e30cd8d58",
+      "reference_member": "everett_kitchen7/dir_24_mip2.jpg",
+      "reference_sha256": "69e587425e117d79cbe973fc592253b8c1e45d6c57df7b51bd78255ae18d854e"
+    },
+    {
+      "id": "everett_kitchen8",
+      "domain": "interior",
+      "jpeg_member": "everett_kitchen8/dir_14_mip2.jpg",
+      "source_sha256": "3b46ca3591876c1590f8bdd46bee675728a6bcf0eec5abfac086481f47ea3448",
+      "reference_member": "everett_kitchen8/dir_24_mip2.jpg",
+      "reference_sha256": "b9c21dd847eccf80c33ec88784f2888bbd3ed1de48fd48f4eed9394af4fd344c"
+    },
+    {
+      "id": "everett_kitchen9",
+      "domain": "interior",
+      "jpeg_member": "everett_kitchen9/dir_14_mip2.jpg",
+      "source_sha256": "c97bcdd3fc60aa1f874afa7d51ecd4265cf06eccfa70b5a2d4424e1d26ea6959",
+      "reference_member": "everett_kitchen9/dir_24_mip2.jpg",
+      "reference_sha256": "bd83a788eefca6a6a13b680880a44d755d9cdd0cb37666a59af24c81862543d9"
+    },
+    {
+      "id": "everett_living2",
+      "domain": "interior",
+      "jpeg_member": "everett_living2/dir_14_mip2.jpg",
+      "source_sha256": "d4c3d736fa5a0a8b7ddb874dc71e192d8cd1a6c76c45914999895278b9d8f452",
+      "reference_member": "everett_living2/dir_24_mip2.jpg",
+      "reference_sha256": "092a5327d02cd9f61d05c5919bae0d51788594bb95ce089ea8bc0dfa32e2d299"
+    },
+    {
+      "id": "everett_living4",
+      "domain": "interior",
+      "jpeg_member": "everett_living4/dir_14_mip2.jpg",
+      "source_sha256": "43e81e4958b26df1118247f3ca055450bb32333858f33f993a6171f1fc4d5390",
+      "reference_member": "everett_living4/dir_24_mip2.jpg",
+      "reference_sha256": "45e9d5e19b0bd2a7c0f7878fb7bedcf38887a1156078864fdfd279169bb3007a"
+    },
+    {
+      "id": "everett_lobby1",
+      "domain": "interior",
+      "jpeg_member": "everett_lobby1/dir_14_mip2.jpg",
+      "source_sha256": "fc870319071d337229af5e10671eea7f73c1c37228003b214ae63a5a18176858",
+      "reference_member": "everett_lobby1/dir_24_mip2.jpg",
+      "reference_sha256": "d903187464eac8151f89f6fe1ea4a5f987bc6fb1fcbebbdc206f239a4d780ba7"
+    },
+    {
+      "id": "everett_lobby11",
+      "domain": "interior",
+      "jpeg_member": "everett_lobby11/dir_14_mip2.jpg",
+      "source_sha256": "625d26e26f2d3f54b0416b513761e16226622e9c2c0b5fd49d9c89ca8b61ab5c",
+      "reference_member": "everett_lobby11/dir_24_mip2.jpg",
+      "reference_sha256": "bf15be1fde00f9b47bf0172f7b04892ba18240f90720916ba7e6cae16feeb4cd"
+    },
+    {
+      "id": "everett_lobby12",
+      "domain": "interior",
+      "jpeg_member": "everett_lobby12/dir_14_mip2.jpg",
+      "source_sha256": "24a9722c876e7655b48e68e252897014005751f8181f063e7dede5cd2526bc6f",
+      "reference_member": "everett_lobby12/dir_24_mip2.jpg",
+      "reference_sha256": "89750d361a3e5fd89a4ae3dded77b4297fad416e4e0f0fe8f69d9b7a32077be3"
+    },
+    {
+      "id": "everett_lobby13",
+      "domain": "interior",
+      "jpeg_member": "everett_lobby13/dir_14_mip2.jpg",
+      "source_sha256": "70f126919728cbd33b5c0f1737d67156f58c26bec64d1b4a438096d683bbec00",
+      "reference_member": "everett_lobby13/dir_24_mip2.jpg",
+      "reference_sha256": "87c1e053f4d44ad1b1bac26863d1c84450fcb7b22ca8f5101a883c0279b46faa"
+    },
+    {
+      "id": "everett_lobby14",
+      "domain": "interior",
+      "jpeg_member": "everett_lobby14/dir_14_mip2.jpg",
+      "source_sha256": "48aff1b67068abfcc5ea5d45ebe5075ac80c520085e7ba3a018cd49a431b516e",
+      "reference_member": "everett_lobby14/dir_24_mip2.jpg",
+      "reference_sha256": "104c90fe1dc7a018743f330cd376cc269dc06312dedfc7985fd2d0ee0ae8a639"
+    },
+    {
+      "id": "everett_lobby15",
+      "domain": "interior",
+      "jpeg_member": "everett_lobby15/dir_14_mip2.jpg",
+      "source_sha256": "38bad2ef05475bd15c235a4517f869e4d80a0491c20dd1fee38f0ac6dc731e75",
+      "reference_member": "everett_lobby15/dir_24_mip2.jpg",
+      "reference_sha256": "a6d04398487d54184f74a957df7a8d440a941c42e8a13077d4b726e353c0e03c"
+    },
+    {
+      "id": "everett_lobby16",
+      "domain": "interior",
+      "jpeg_member": "everett_lobby16/dir_14_mip2.jpg",
+      "source_sha256": "261375cfefff45c13a80164d67d93ab4d97d09be570153308ff96f5cfb17d1bd",
+      "reference_member": "everett_lobby16/dir_24_mip2.jpg",
+      "reference_sha256": "cfe7a3c3703635f239fc6ad640933216bb2e568cd87ceaeb82bb4dc697696768"
+    },
+    {
+      "id": "everett_lobby17",
+      "domain": "interior",
+      "jpeg_member": "everett_lobby17/dir_14_mip2.jpg",
+      "source_sha256": "faf082d97a0d81b5511defaba6cedbfdd8ab359335153e7cea5a0732304b8a65",
+      "reference_member": "everett_lobby17/dir_24_mip2.jpg",
+      "reference_sha256": "b25cd9e3721372676fe332f3701781992c31eedf58a931e77afb1796c4a24a36"
+    },
+    {
+      "id": "everett_lobby18",
+      "domain": "interior",
+      "jpeg_member": "everett_lobby18/dir_14_mip2.jpg",
+      "source_sha256": "792820abdd21191944487c1beb37de906bbcf2aab57e81c1a89cabc07a23cf5d",
+      "reference_member": "everett_lobby18/dir_24_mip2.jpg",
+      "reference_sha256": "dd6e548811bbe1939ea61df6b9b98a33a3b4008554284605f5e036e6030fe7e2"
+    },
+    {
+      "id": "everett_lobby19",
+      "domain": "interior",
+      "jpeg_member": "everett_lobby19/dir_14_mip2.jpg",
+      "source_sha256": "88dd95f32defbb780b0a21302381e67514aaae19cb3db1a0eace782296513bb8",
+      "reference_member": "everett_lobby19/dir_24_mip2.jpg",
+      "reference_sha256": "6f7de5b0920a744eb165b1230a2244843185ca8ab0fc1d7b422011ccfc410f1c"
+    },
+    {
+      "id": "everett_lobby2",
+      "domain": "interior",
+      "jpeg_member": "everett_lobby2/dir_14_mip2.jpg",
+      "source_sha256": "3ca090d6cb3b0e6f16cc56cc3075512257f109c0050ffcd451f7dbc2fb3df4cd",
+      "reference_member": "everett_lobby2/dir_24_mip2.jpg",
+      "reference_sha256": "a329ba589807ca8633ed4c9aa486d23042ed95c2fe83b32758a28294c837331f"
+    },
+    {
+      "id": "everett_lobby20",
+      "domain": "interior",
+      "jpeg_member": "everett_lobby20/dir_14_mip2.jpg",
+      "source_sha256": "b9eff0cfcb32dfb02e68357c1edec7de1586ccc450e22f017c24b7b172ac93b3",
+      "reference_member": "everett_lobby20/dir_24_mip2.jpg",
+      "reference_sha256": "cfaa7f5985590dc662b8c483238bfc79d95e1cfc3353e816b2c05410d090a6d4"
+    },
+    {
+      "id": "everett_lobby3",
+      "domain": "interior",
+      "jpeg_member": "everett_lobby3/dir_14_mip2.jpg",
+      "source_sha256": "08448326d9ebf71aa0e0a35f391eeb2e6cd694bac3b2a4dfcb54534c0c5a88cf",
+      "reference_member": "everett_lobby3/dir_24_mip2.jpg",
+      "reference_sha256": "d2515bfcf0a1be3a420a6af99c8a8a560b35168ffa480aeee7c091df56b05223"
+    },
+    {
+      "id": "everett_lobby4",
+      "domain": "interior",
+      "jpeg_member": "everett_lobby4/dir_14_mip2.jpg",
+      "source_sha256": "a3a74fd36b88b5194644763ededa071493dfbfcead802e55f86ef9294954af70",
+      "reference_member": "everett_lobby4/dir_24_mip2.jpg",
+      "reference_sha256": "361305db325ed5061ebc22e421e72d0e50e8fc73e62d0f9c21de0b264f8a63e4"
+    },
+    {
+      "id": "everett_lobby6",
+      "domain": "interior",
+      "jpeg_member": "everett_lobby6/dir_14_mip2.jpg",
+      "source_sha256": "8b37084017eb781b2f7288fcf2d3d8809871a5a74af47659dbf8cfdf2d8b76e3",
+      "reference_member": "everett_lobby6/dir_24_mip2.jpg",
+      "reference_sha256": "8117a417421cdcf22f517fa8f33fd639818883eaf4b1d96a707376aafcea2fc0"
+    }
+  ]
+}

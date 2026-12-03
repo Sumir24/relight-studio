@@ -11,7 +11,7 @@ from typing import Any
 
 import numpy as np
 
-from .contracts import SceneBuffers
+from .contracts import CameraModel, SceneBuffers
 
 
 def _percentile(values: np.ndarray, q: float) -> float | None:
@@ -51,6 +51,150 @@ def _confidence_kind(source: Any) -> str:
     return "declared_source_unclassified"
 
 
+def describe_material_response(scene: SceneBuffers) -> dict[str, Any]:
+    """Describe supplied material maps, provenance and the renderer's explicit fallbacks."""
+    metadata = scene.material_metadata if isinstance(scene.material_metadata, dict) else {}
+    map_specs = {
+        "roughness": {
+            "array": scene.roughness,
+            "prior": 0.75,
+            "shape": "HxW",
+        },
+        "metalness": {
+            "array": scene.metalness,
+            "prior": 0.0,
+            "shape": "HxW",
+        },
+        "specular_level": {
+            "array": scene.specular_level,
+            "prior": 0.04,
+            "shape": "HxW",
+        },
+        "specular_color": {
+            "array": scene.specular_color,
+            "prior": [0.65, 0.65, 0.65],
+            "shape": "HxWx3_linear_RGB_conductor_F0",
+        },
+        "clearcoat": {
+            "array": scene.clearcoat,
+            "prior": 0.0,
+            "shape": "HxW",
+        },
+        "clearcoat_roughness": {
+            "array": scene.clearcoat_roughness,
+            "prior": 0.15,
+            "shape": "HxW",
+        },
+        "subsurface": {
+            "array": scene.subsurface,
+            "prior": 0.0,
+            "shape": "HxW",
+        },
+        "anisotropy": {
+            "array": scene.anisotropy,
+            "prior": 0.0,
+            "shape": "HxW",
+        },
+    }
+
+    maps: dict[str, dict[str, Any]] = {}
+    for name, spec in map_specs.items():
+        supplied = spec["array"]
+        entry = metadata.get(name, {})
+        if isinstance(entry, str):
+            source = entry
+            calibrated = False
+            notes = None
+        elif isinstance(entry, dict):
+            source = str(entry.get("source", "unspecified"))
+            calibrated = bool(entry.get("calibrated", False))
+            notes = entry.get("notes")
+        else:
+            source = "unspecified"
+            calibrated = False
+            notes = None
+
+        values = None if supplied is None else np.asarray(supplied, dtype=np.float32)
+        maps[name] = {
+            "available": supplied is not None,
+            "source": source if supplied is not None else "conservative_prior",
+            "calibrated": calibrated,
+            "expected_shape": spec["shape"],
+            "fallback_prior": spec["prior"],
+            "mean": (
+                [float(v) for v in np.mean(values, axis=(0, 1))]
+                if values is not None and values.ndim == 3
+                else (float(np.mean(values)) if values is not None else None)
+            ),
+            "minimum": float(np.min(values)) if values is not None else None,
+            "maximum": float(np.max(values)) if values is not None else None,
+            "notes": notes,
+        }
+
+    confidence = scene.material_confidence
+    confidence_values = (
+        np.asarray(confidence, dtype=np.float32) if confidence is not None else None
+    )
+    confidence_entry = metadata.get("material_confidence", {})
+    if isinstance(confidence_entry, dict):
+        confidence_source = str(confidence_entry.get("source", "unspecified"))
+        confidence_calibrated = bool(confidence_entry.get("calibrated", False))
+    elif isinstance(confidence_entry, str):
+        confidence_source = confidence_entry
+        confidence_calibrated = False
+    else:
+        confidence_source = "unspecified"
+        confidence_calibrated = False
+
+    unimplemented = [
+        "transmission_and_refraction",
+        "emissive_radiance_separation",
+        "environment_dependent_reflection",
+    ]
+
+    return {
+        "maps": maps,
+        "material_confidence": {
+            "available": confidence_values is not None,
+            "source": confidence_source if confidence_values is not None else "unavailable",
+            "calibrated": confidence_calibrated,
+            "mean": float(np.mean(confidence_values)) if confidence_values is not None else None,
+            "minimum": float(np.min(confidence_values)) if confidence_values is not None else None,
+            "maximum": float(np.max(confidence_values)) if confidence_values is not None else None,
+            "semantics": (
+                "Pre-blended in calibration; renderer uses processed maps directly."
+                if bool(metadata.get("confidence_applied", False))
+                else (
+                    "Blends supplied material maps toward declared conservative priors."
+                    if confidence_values is not None
+                    else "No per-pixel confidence blend; supplied maps are used as provided."
+                )
+            ),
+            "confidence_blending_stage": (
+                "pre_blended"
+                if bool(metadata.get("confidence_applied", False))
+                else ("deferred_to_renderer" if confidence_values is not None else "none")
+            ),
+        },
+        "raw_material_maps_available": sorted(scene.raw_material_maps.keys()),
+        "scene_schema_version": scene.schema_version,
+        "implemented_response_families": [
+            "lambertian_diffuse_baseline",
+            "ggx_rough_dielectric",
+            "ggx_conductor_with_RGB_F0",
+            "layered_clear_coat",
+            "subsurface_scattering",
+        ],
+        "not_implemented_response_families": unimplemented,
+        "material_estimation_claimed": bool(
+            scene.metadata.get("material_maps_estimated", False)
+        ),
+        "interpretation": (
+            "Material maps are inputs, not inferred ground truth. Unavailable maps use the declared priors."
+        ),
+    }
+
+
 def _confidence_provenance(scene: SceneBuffers) -> dict[str, dict[str, Any]]:
     metadata = scene.metadata if isinstance(scene.metadata, dict) else {}
     depth_metadata = metadata.get("depth", {})
@@ -63,6 +207,7 @@ def _confidence_provenance(scene: SceneBuffers) -> dict[str, dict[str, Any]]:
     geometry_source = metadata.get("geometry_confidence_source")
     depth_kind = _confidence_kind(depth_source)
     geometry_kind = _confidence_kind(geometry_source)
+
     return {
         "depth": {
             "source": str(depth_source) if depth_source is not None else "unspecified",
@@ -77,7 +222,82 @@ def _confidence_provenance(scene: SceneBuffers) -> dict[str, dict[str, Any]]:
     }
 
 
-def evaluate_scene_buffers(scene: SceneBuffers) -> dict[str, Any]:
+def evaluate_preservation(
+    scene: SceneBuffers,
+    relit_rgb_srgb: np.ndarray,
+    *,
+    target_alpha: np.ndarray | None = None,
+) -> dict[str, Any]:
+    """Compute quantitative preservation checks comparing relit output against immutable original."""
+    src = np.asarray(scene.rgb_srgb, dtype=np.float32)
+    out = np.asarray(relit_rgb_srgb, dtype=np.float32)
+    dims_ok = tuple(src.shape) == tuple(out.shape)
+    finite_ok = bool(np.isfinite(out).all() and np.all(out >= -1e-6) and np.all(out <= 1.0 + 1e-6))
+    if not dims_ok:
+        return {
+            "dimensions_preserved": False,
+            "finite_and_bounded": finite_ok,
+            "alpha_convention": "straight",
+        }
+
+    abs_diff = np.abs(out - src)
+    prot_max = None
+    prot_mean = None
+    prot_count = 0
+    if scene.protected_mask is not None:
+        prot_bool = np.asarray(scene.protected_mask, dtype=np.float32) >= (1.0 - 1e-6)
+        prot_count = int(np.sum(prot_bool))
+        if prot_count > 0:
+            prot_max = float(np.max(abs_diff[prot_bool]))
+            prot_mean = float(np.mean(abs_diff[prot_bool]))
+
+    trans_max = None
+    trans_count = 0
+    if scene.alpha_mask is not None:
+        trans_bool = np.asarray(scene.alpha_mask, dtype=np.float32) <= 1e-6
+        trans_count = int(np.sum(trans_bool))
+        if trans_count > 0:
+            trans_max = float(np.max(abs_diff[trans_bool]))
+
+    alpha_preserved = scene.alpha_mask is None
+    if target_alpha is not None and scene.alpha_mask is not None:
+        alpha_preserved = bool(target_alpha.shape == scene.alpha_mask.shape and np.allclose(target_alpha, scene.alpha_mask, atol=1e-6))
+    elif target_alpha is not None and scene.alpha_mask is None:
+        alpha_preserved = bool(target_alpha.shape == scene.shape and np.allclose(target_alpha, 1.0, atol=1e-6))
+
+    unlit_bool = np.asarray(scene.lightable_mask, dtype=np.float32) <= 1e-6
+    unlit_max = float(np.max(abs_diff[unlit_bool])) if np.any(unlit_bool) else None
+
+    # High-frequency structural texture correlation in sRGB luminance.
+    y_src = 0.2126 * src[..., 0] + 0.7152 * src[..., 1] + 0.0722 * src[..., 2]
+    y_out = 0.2126 * out[..., 0] + 0.7152 * out[..., 1] + 0.0722 * out[..., 2]
+    gx_s = np.diff(y_src, axis=1, prepend=y_src[:, :1])
+    gy_s = np.diff(y_src, axis=0, prepend=y_src[:1, :])
+    gx_o = np.diff(y_out, axis=1, prepend=y_out[:, :1])
+    gy_o = np.diff(y_out, axis=0, prepend=y_out[:1, :])
+    grad_s = np.concatenate([gx_s.ravel(), gy_s.ravel()])
+    grad_o = np.concatenate([gx_o.ravel(), gy_o.ravel()])
+    denom = float(np.linalg.norm(grad_s) * np.linalg.norm(grad_o))
+    hf_corr = float(np.dot(grad_s, grad_o) / denom) if denom > 1e-9 else 1.0
+
+    return {
+        "dimensions_preserved": True,
+        "finite_and_bounded": finite_ok,
+        "alpha_convention": "straight",
+        "alpha_preserved": alpha_preserved,
+        "protected_pixel_count": prot_count,
+        "protected_max_abs_error": prot_max,
+        "protected_mean_abs_error": prot_mean,
+        "transparent_pixel_count": trans_count,
+        "transparent_max_abs_error": trans_max,
+        "unlit_max_abs_error": unlit_max,
+        "edge_structure_cosine": float(np.clip(hf_corr, -1.0, 1.0)),
+        "mean_abs_delta": float(np.mean(abs_diff)),
+        "max_abs_delta": float(np.max(abs_diff)),
+    }
+
+
+def evaluate_scene_buffers(scene: SceneBuffers, *, camera: CameraModel | None = None) -> dict[str, Any]:
     """Validate buffers and report structural readiness, not perceptual accuracy."""
     scene.validate()
     h, w = scene.shape
@@ -250,8 +470,53 @@ def evaluate_scene_buffers(scene: SceneBuffers) -> dict[str, Any]:
             "Two or more instance masks are near-identical; inspect duplicate detections."
         )
 
+    material_report = describe_material_response(scene)
+    supplied_material_maps = [
+        name for name, detail in material_report["maps"].items()
+        if detail["available"]
+    ]
+    maps_without_source = [
+        name for name in supplied_material_maps
+        if material_report["maps"][name]["source"] == "unspecified"
+    ]
+    if maps_without_source:
+        warnings.append(
+            "Material maps lack declared provenance: " + ", ".join(maps_without_source) + "."
+        )
+    model_estimated_maps = [
+        name for name in supplied_material_maps
+        if material_report["maps"][name]["source"].casefold() in {
+            "model_estimated", "model-estimated", "estimated"
+        }
+    ]
+    if model_estimated_maps and not material_report["material_confidence"]["available"]:
+        warnings.append(
+            "Model-estimated material maps have no per-pixel material-confidence map."
+        )
+    if scene.specular_color is not None and scene.metalness is None:
+        warnings.append(
+            "RGB conductor F0 is supplied without a metalness map; the conservative zero-metalness prior suppresses its conductor contribution."
+        )
+    if scene.material_confidence is not None and not supplied_material_maps:
+        warnings.append(
+            "Material confidence is supplied but no material property maps are available to blend."
+        )
+
     if not np.isfinite(scene.rgb_srgb).all():
         errors.append("RGB contains non-finite values.")
+
+    normal_consistency = None
+    if camera is not None and scene.normals is not None and not errors and np.any(scene.depth > 0):
+        from .geometry import backproject_depth, compute_depth_normal_consistency
+        consistency = compute_depth_normal_consistency(
+            backproject_depth(scene.depth, camera), scene.depth, scene.normals,
+        )
+        normal_consistency = {
+            key: consistency[key]
+            for key in ("mean_angle_deg", "p95_angle_deg", "disagreement_fraction")
+        }
+        if normal_consistency["disagreement_fraction"] > 0.25:
+            warnings.append("More than 25% of supported normals disagree with depth by over 35 degrees; review geometry before relighting.")
 
     # This is a structural gate only. It does not certify geometric correctness.
     readiness_reasons: list[str] = []
@@ -277,6 +542,19 @@ def evaluate_scene_buffers(scene: SceneBuffers) -> dict[str, Any]:
     )
     if errors:
         status = "invalid"
+
+    intr_err_summary = None
+    if scene.albedo is not None and scene.source_shading is not None:
+        from .calibration import compute_intrinsic_reconstruction_error
+        err_info = compute_intrinsic_reconstruction_error(scene)
+        if err_info is not None:
+            intr_err_summary = {
+                "scale_factor": err_info["scale_factor"],
+                "mean_error": err_info["mean_error"],
+                "rmse": err_info["rmse"],
+                "p95_error": err_info["p95_error"],
+                "high_error_fraction": err_info["high_error_fraction"],
+            }
 
     return {
         "schema_version": "1.1",
@@ -305,6 +583,7 @@ def evaluate_scene_buffers(scene: SceneBuffers) -> dict[str, Any]:
         },
         "geometry": {
             "normals": normals_report,
+            "depth_normal_consistency": normal_consistency,
             "geometry_confidence_mean": geometry_confidence_mean,
             "geometry_confidence_below_0_2_fraction": (
                 float(np.mean(geometry_conf < 0.2))
@@ -343,13 +622,13 @@ def evaluate_scene_buffers(scene: SceneBuffers) -> dict[str, Any]:
             "instances": instance_stats,
             "near_duplicate_instances": duplicate_instances,
         },
-        "materials": {
-            "roughness_available": scene.roughness is not None,
-            "metalness_available": scene.metalness is not None,
-            "specular_level_available": scene.specular_level is not None,
-            "material_estimation_claimed": bool(
-                scene.metadata.get("material_maps_estimated", False)
-            ),
+        "materials": material_report,
+        "intrinsics": {
+            "albedo_available": scene.albedo is not None,
+            "source_shading_available": scene.source_shading is not None,
+            "non_diffuse_residual_available": scene.non_diffuse_residual is not None,
+            "reconstruction_error": intr_err_summary,
+            "metadata": dict(scene.intrinsic_metadata),
         },
         "warnings": warnings,
         "errors": errors,
